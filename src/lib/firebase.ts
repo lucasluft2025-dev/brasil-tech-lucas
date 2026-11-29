@@ -13,6 +13,8 @@ import {
 } from './adminSession';
 
 export const ADMIN_EMAIL = 'lucasluft2025@gmail.com';
+export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
+export const FIREBASE_DATABASE_ID = firebaseConfig.firestoreDatabaseId || '';
 export {
   ADMIN_EMAILS,
   PRIMARY_ADMIN_LOGIN_EMAIL,

@@ -39,7 +39,10 @@ import { AdminDashboard } from './components/AdminDashboard';
 import { PublicOrdersShowcase } from './components/PublicOrdersShowcase';
 import { FooterTrustSeals } from './components/FooterTrustSeals';
 import { SecurityRefundPage } from './components/SecurityRefundPage';
+import { FirebaseDomainAuthNotice } from './components/FirebaseDomainAuthNotice';
 import {
+  FIREBASE_DATABASE_ID,
+  FIREBASE_PROJECT_ID,
   PRIMARY_ADMIN_LOGIN_EMAIL,
   auth,
   createVerifiedAdminSessionToken,
@@ -48,6 +51,7 @@ import {
   isValidAdminSessionToken,
   validateAdminPasswordLogin,
 } from './lib/firebase';
+import { classifyFirebaseAuthError } from './lib/firebaseAuthHelp';
 import { initMetaPixel, trackMetaAddToCart } from './lib/metaPixel';
 import { applyStorefrontSeo } from './lib/seo';
 import { detectVisitorRegion, VisitorRegion } from './services/regionLookup';
@@ -112,6 +116,7 @@ export default function App() {
   const [adminPassInput, setAdminPassInput] = useState<string>('');
   const [adminAuthError, setAdminAuthError] = useState<string>('');
   const [authLoading, setAuthLoading] = useState<boolean>(false);
+  const [unauthorizedDomainHost, setUnauthorizedDomainHost] = useState<string | null>(null);
 
   const [firestoreProducts, setFirestoreProducts] = useState<MarketplaceProduct[]>([]);
   const [costMap, setCostMap] = useState<CostMap>({});
@@ -407,7 +412,7 @@ export default function App() {
     applyStorefrontSeo(storeSettings, subtitleMap[viewMode === 'product' ? 'home' : viewMode]);
   }, [viewMode, gamerSubPage, storeSettings, selectedProductId, catalogProducts]);
 
-  const showToast = (msg: string) => {
+  const showToast = (msg: string, durationMs = 2600) => {
     setToastMsg(msg);
     setToastVisible(true);
     if (toastTimerRef.current) {
@@ -415,23 +420,24 @@ export default function App() {
     }
     toastTimerRef.current = window.setTimeout(() => {
       setToastVisible(false);
-    }, 2300);
+    }, durationMs);
   };
 
   const handleGoogleSignIn = async () => {
     setAuthLoading(true);
     try {
       const cred = await signInWithPopup(auth, googleAuthProvider);
+      setUnauthorizedDomainHost(null);
       setLoginOpen(false);
       showToast(`Bem-vindo(a), ${cred.user.displayName || 'Cliente'}!`);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : '';
-      if (msg.includes('unauthorized-domain')) {
-        showToast(
-          `Domínio (${window.location.hostname}) não autorizado no Firebase Auth. Adicione em Authentication > Settings > Authorized domains.`
-        );
-      } else if (!msg.includes('popup-closed-by-user')) {
-        showToast('Não foi possível concluir o login Google. Tente novamente.');
+      const hostname = typeof window !== 'undefined' ? window.location.hostname : '';
+      const classified = classifyFirebaseAuthError(err, hostname);
+      if (classified.kind === 'unauthorized-domain') {
+        setUnauthorizedDomainHost(classified.hostname);
+        showToast(classified.toastMessage, 6500);
+      } else if (classified.kind !== 'popup-closed' && classified.toastMessage) {
+        showToast(classified.toastMessage, 4500);
       }
     } finally {
       setAuthLoading(false);
@@ -934,6 +940,9 @@ export default function App() {
                   currentUser?.email || (sessionAdminVerified ? PRIMARY_ADMIN_LOGIN_EMAIL : '')
                 }
                 isBootstrappedAdmin={isBootstrappedAdmin}
+                unauthorizedDomainHost={unauthorizedDomainHost}
+                firebaseProjectId={FIREBASE_PROJECT_ID}
+                firebaseDatabaseId={FIREBASE_DATABASE_ID}
                 onConnectGoogleAdmin={handleGoogleSignIn}
                 onAdminLogout={handleSignOut}
                 onBackToStore={() => goHome()}
@@ -1031,6 +1040,15 @@ export default function App() {
                     Voltar à loja
                   </button>
                 </div>
+
+                {unauthorizedDomainHost && (
+                  <FirebaseDomainAuthNotice
+                    hostname={unauthorizedDomainHost}
+                    projectId={FIREBASE_PROJECT_ID}
+                    onRetryGoogleSignIn={handleGoogleSignIn}
+                    onNotify={showToast}
+                  />
+                )}
               </div>
             )}
           </div>
@@ -1843,6 +1861,15 @@ export default function App() {
                   <span className="font-bold text-lime-700">G</span>
                   <span>{authLoading ? 'Conectando...' : 'Entrar com Google'}</span>
                 </button>
+
+                {unauthorizedDomainHost && (
+                  <FirebaseDomainAuthNotice
+                    hostname={unauthorizedDomainHost}
+                    projectId={FIREBASE_PROJECT_ID}
+                    onRetryGoogleSignIn={handleGoogleSignIn}
+                    onNotify={showToast}
+                  />
+                )}
 
                 <div className="flex items-center gap-3 text-[11px] text-zinc-400">
                   <span className="flex-1 h-px bg-zinc-200" />

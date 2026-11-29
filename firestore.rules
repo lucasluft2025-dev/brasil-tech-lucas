@@ -34,11 +34,13 @@ service cloud.firestore {
 
     // Zero-lookup bootstrapped admin check (safe inside allow list)
     function isBootstrappedAdmin() {
-      return isVerifiedUser() && (
-        request.auth.token.email == 'lucasluft2025@gmail.com'
-        || request.auth.token.email == 'luft446@gmail.com'
-        || request.auth.token.email == 'brasilgames@gmail.com'
-      );
+      return isVerifiedUser()
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() in [
+          'lucasluft2025@gmail.com',
+          'luft446@gmail.com',
+          'brasilgames@gmail.com'
+        ];
     }
 
     // Full admin check for single-doc reads and writes

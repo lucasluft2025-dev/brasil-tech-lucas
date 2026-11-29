@@ -35,6 +35,48 @@ import {
   isBootstrappedAdminUser,
   isValidAdminSessionToken,
 } from '../lib/firebase';
+import {
+  buildTrackingWriteBundle,
+  defaultRouteProgressFromStep,
+  formatCpfValue,
+  formatPhoneValue,
+  isFirestorePermissionDeniedError,
+  isValidTrackingCode,
+  maskCpfPublic,
+  normalizeTrackingLookup,
+  sanitizeTrackingCode,
+} from '../lib/trackingPayload';
+import { extractTimestampMs } from '../lib/priceParsing';
+
+export const FIRESTORE_RULES_STALE_EVENT = 'bt-firestore-rules-stale';
+
+function notifyFirestoreRulesStale(legacySavedOnly: boolean): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent(FIRESTORE_RULES_STALE_EVENT, {
+        detail: { legacySavedOnly },
+      })
+    );
+  }
+}
+
+function logAndFormatFirestoreAdminError(
+  err: unknown,
+  operationType: OperationType,
+  path: string
+): string {
+  try {
+    handleFirestoreError(err, operationType, path);
+  } catch {
+    // handleFirestoreError already logged structured JSON FirestoreErrorInfo
+  }
+  if (isFirestorePermissionDeniedError(err)) {
+    notifyFirestoreRulesStale(false);
+    const emailLabel = auth.currentUser?.email ? ` (${auth.currentUser.email})` : '';
+    return `Permissão negada no Firebase${emailLabel}. Publique as Regras do Firestore (firestore.rules) no Firebase Console e tente novamente.`;
+  }
+  return err instanceof Error ? err.message : 'Erro de permissão ou gravação no Firebase.';
+}
 
 export interface PersistedCoupon {
   code: string;
@@ -152,6 +194,7 @@ export interface PersistedTracking {
   active: boolean;
   createdAtLabel: string;
   updatedAtLabel: string;
+  legacyRulesSynced?: boolean;
 }
 
 // --- Authoritative Server Store Cache & Real-Time SSE + BroadcastChannel Hub ---
@@ -196,6 +239,12 @@ let adminStoreCache: ServerStoreDataShape | null = null;
 let adminStorePromise: Promise<ServerStoreDataShape> | null = null;
 let sseStarted = false;
 let broadcastChannelRef: BroadcastChannel | null = null;
+const optimisticProductsById = new Map<
+  number,
+  { product: MarketplaceProduct; updatedAtMs: number }
+>();
+const deletedProductIdsOptimistic = new Set<number>();
+const optimisticCostsById = new Map<number, number>();
 
 function notifyLocalStoreTopic(topic: string, code?: string): void {
   if (typeof window === 'undefined') return;
@@ -461,21 +510,49 @@ export function subscribeProducts(
 ): () => void {
   ensureStoreSyncHub();
   let disposed = false;
-  let firestoreList: MarketplaceProduct[] = [];
+  let firestoreMap = new Map<number, { product: MarketplaceProduct; updatedAtMs: number }>();
   let serverData: ServerStoreDataShape = publicStoreCache || EMPTY_SERVER_DATA;
 
   const emitMerged = () => {
     if (disposed) return;
     const byId = new Map<number, MarketplaceProduct>();
-    PRODUCTS.forEach((p) => byId.set(p.id, p));
-    firestoreList.forEach((p) => byId.set(p.id, p));
-    Object.values(serverData.productsById || {}).forEach((raw) => {
-      const mapped = mapRawToMarketplaceProduct(raw);
-      if (mapped.id > 0 && mapped.price > 0) {
-        byId.set(mapped.id, mapped);
+    const tsById = new Map<number, number>();
+
+    PRODUCTS.forEach((p) => {
+      byId.set(p.id, p);
+      tsById.set(p.id, 0);
+    });
+
+    firestoreMap.forEach((entry, id) => {
+      if (entry.product.id > 0 && entry.product.price > 0) {
+        byId.set(id, entry.product);
+        tsById.set(id, entry.updatedAtMs);
       }
     });
+
+    Object.values(serverData.productsById || {}).forEach((raw) => {
+      const mapped = mapRawToMarketplaceProduct(raw);
+      if (mapped.id <= 0 || mapped.price <= 0) return;
+      const srvTs = extractTimestampMs(raw.updatedAtMs) || extractTimestampMs(raw.updatedAt);
+      const hasFirestore = firestoreMap.has(mapped.id);
+      const fsTs = tsById.get(mapped.id) ?? 0;
+      // Only overwrite Firestore with server data if Firestore has no record or server is newer/tie-break when both lack timestamps
+      if (!hasFirestore || srvTs > fsTs || (srvTs === 0 && fsTs === 0)) {
+        byId.set(mapped.id, mapped);
+        tsById.set(mapped.id, Math.max(fsTs, srvTs));
+      }
+    });
+
+    const nowMs = Date.now();
+    optimisticProductsById.forEach((opt, id) => {
+      const curTs = tsById.get(id) ?? 0;
+      if (opt.updatedAtMs >= curTs || nowMs - opt.updatedAtMs < 15000) {
+        byId.set(id, opt.product);
+      }
+    });
+
     const deletedSet = new Set((serverData.deletedProductIds || []).map(Number));
+    deletedProductIdsOptimistic.forEach((id) => deletedSet.add(id));
     deletedSet.forEach((id) => byId.delete(id));
     const sorted = Array.from(byId.values()).sort((a, b) => a.id - b.id);
     onData(sorted);
@@ -492,9 +569,17 @@ export function subscribeProducts(
   const unsubFirestore = onSnapshot(
     q,
     (snap) => {
-      firestoreList = snap.docs.map((d) =>
-        mapRawToMarketplaceProduct(d.data() as Record<string, unknown>)
-      );
+      const nextMap = new Map<number, { product: MarketplaceProduct; updatedAtMs: number }>();
+      snap.docs.forEach((d) => {
+        const raw = d.data() as Record<string, unknown>;
+        const mapped = mapRawToMarketplaceProduct(raw);
+        if (mapped.id > 0 && mapped.price > 0) {
+          const updatedAtMs =
+            extractTimestampMs(raw.updatedAt) || extractTimestampMs(raw.updatedAtMs);
+          nextMap.set(mapped.id, { product: mapped, updatedAtMs });
+        }
+      });
+      firestoreMap = nextMap;
       emitMerged();
     },
     () => {
@@ -506,6 +591,7 @@ export function subscribeProducts(
   const handleSync = (ev: Event) => {
     const detail = (ev as CustomEvent<{ topic?: string }>).detail;
     if (!detail?.topic || detail.topic === 'products') {
+      emitMerged();
       refreshServer(true);
     }
   };
@@ -530,7 +616,11 @@ export function subscribeProductCostsAdmin(onData: (costs: CostMap) => void): ()
 
   const emitMerged = () => {
     if (disposed) return;
-    onData({ ...firestoreCosts, ...serverCosts });
+    const optimisticObj: CostMap = {};
+    optimisticCostsById.forEach((v, k) => {
+      optimisticObj[k] = v;
+    });
+    onData({ ...firestoreCosts, ...serverCosts, ...optimisticObj });
   };
 
   const refreshServer = async (force = false) => {
@@ -567,6 +657,7 @@ export function subscribeProductCostsAdmin(onData: (costs: CostMap) => void): ()
   const handleSync = (ev: Event) => {
     const detail = (ev as CustomEvent<{ topic?: string }>).detail;
     if (!detail?.topic || detail.topic === 'products') {
+      emitMerged();
       refreshServer(true);
     }
   };
@@ -1143,26 +1234,55 @@ export async function saveProductAdmin(
     nfeIncluded: product.nfeIncluded,
   };
 
-  const mergedSpecs = mergeCheckoutUrlIntoSpecs(
+  const rawMergedSpecs = mergeCheckoutUrlIntoSpecs(
     product.specs,
     product.checkoutUrl,
     productMeta
   );
+  // Keep metadata specs intact while guaranteeing firestore.rules limit (specs.size() <= 15)
+  const metaSpecs = rawMergedSpecs.filter((s) => s.label.startsWith('_'));
+  const regularSpecs = rawMergedSpecs
+    .filter((s) => !s.label.startsWith('_'))
+    .slice(0, Math.max(0, 15 - metaSpecs.length));
+  const mergedSpecs = [...regularSpecs, ...metaSpecs].slice(0, 15);
+
+  const boundedImages = (
+    normalizedImages.length > 0
+      ? normalizedImages
+      : ['/src/assets/ref/products/ps5-digital.jpg']
+  )
+    .map((u) => String(u).trim().slice(0, 500))
+    .filter(Boolean)
+    .slice(0, 10);
+  if (boundedImages.length === 0) {
+    boundedImages.push('/src/assets/ref/products/ps5-digital.jpg');
+  }
+
+  const safePrice = Math.min(
+    1000000,
+    Math.max(0.01, Math.round(Number(product.price || 0) * 100) / 100)
+  );
+  const safeOld = Math.min(
+    1000000,
+    Math.max(0, Math.round(Number(product.old || 0) * 100) / 100)
+  );
+  const safeCost = Math.min(1000000, Math.max(0, Math.round(Number(costPrice || 0) * 100) / 100));
+
   const cleanProduct: MarketplaceProduct = {
     ...product,
     name: product.name.trim().slice(0, 200),
-    cat: product.cat.trim().slice(0, 60),
-    emoji: (product.emoji || '📦').slice(0, 16),
-    price: Number(product.price),
-    old: Number(product.old || 0),
-    rating: (product.rating || '5,0').slice(0, 16),
-    reviews: Number(product.reviews || 0),
+    cat: product.cat.trim().slice(0, 60) || 'Acessórios',
+    emoji: (product.emoji || '📦').slice(0, 16) || '📦',
+    price: safePrice,
+    old: safeOld,
+    rating: (product.rating || '5,0').slice(0, 16) || '5,0',
+    reviews: Math.min(10000000, Math.max(0, Number(product.reviews || 0))),
     featured: Boolean(product.featured),
     desc: product.desc.trim().slice(0, 2000),
-    image: (product.image || normalizedImages[0]).slice(0, 500),
-    images: normalizedImages,
-    stock: Math.max(0, Math.round(Number(product.stock || 0))),
-    sold: Math.max(0, Math.round(Number(product.sold || 0))),
+    image: (product.image || boundedImages[0]).trim().slice(0, 500) || boundedImages[0],
+    images: boundedImages,
+    stock: Math.min(1000000, Math.max(0, Math.round(Number(product.stock || 0)))),
+    sold: Math.min(10000000, Math.max(0, Math.round(Number(product.sold || 0)))),
     warranty: (product.warranty || '6 meses com a Brasil Tech').slice(0, 120),
     condition: (product.condition || 'Seminovo revisado').slice(0, 120),
     specs: mergedSpecs,
@@ -1177,7 +1297,7 @@ export async function saveProductAdmin(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         product: cleanProduct,
-        costPrice: Math.max(0, Number(costPrice || 0)),
+        costPrice: safeCost,
       }),
       cache: 'no-store',
     });
@@ -1199,6 +1319,7 @@ export async function saveProductAdmin(
     auth.currentUser?.emailVerified
   );
   if (canWriteFirestore) {
+    const prodPath = `products/${product.id}`;
     const ref = doc(db, 'products', String(product.id));
     try {
       const existingSnap = !isNew ? await getDoc(ref) : null;
@@ -1221,33 +1342,59 @@ export async function saveProductAdmin(
         specs: mergedSpecs,
         updatedAt: serverTimestamp(),
       };
+      const fullPayload = {
+        id: cleanProduct.id,
+        ...mutableFields,
+        createdAt: serverTimestamp(),
+      };
       if (isNew || !existingSnap?.exists() || !existingSnap.data()?.createdAt) {
-        await setDoc(ref, {
-          id: cleanProduct.id,
-          ...mutableFields,
-          createdAt: serverTimestamp(),
-        });
+        if (existingSnap?.exists()) {
+          await deleteDoc(ref).catch(() => undefined);
+        }
+        await setDoc(ref, fullPayload);
       } else {
-        await updateDoc(ref, mutableFields);
+        try {
+          await updateDoc(ref, mutableFields);
+        } catch {
+          // Existing doc may have extra/legacy fields blocked by strict update rules; recreate cleanly
+          await deleteDoc(ref).catch(() => undefined);
+          await setDoc(ref, fullPayload);
+        }
       }
+      firestoreOk = true;
+
+      // Update cost separately so a cost rule issue never reverts a saved price
       await setDoc(doc(db, 'productCosts', String(product.id)), {
         productId: product.id,
-        costPrice: Math.max(0, Number(costPrice || 0)),
+        costPrice: safeCost,
         updatedAt: serverTimestamp(),
+      }).catch((costErr) => {
+        logAndFormatFirestoreAdminError(costErr, OperationType.WRITE, `productCosts/${product.id}`);
       });
-      firestoreOk = true;
     } catch (err) {
-      firestoreError = err instanceof Error ? err.message : '';
+      firestoreError = logAndFormatFirestoreAdminError(err, OperationType.WRITE, prodPath);
     }
   }
 
   if (!apiOk && !firestoreOk) {
     if (!apiIsJson && !canWriteFirestore) {
-      throw new Error(getStaticHostingAuthMessage('publicar produtos'));
+      throw new Error(getStaticHostingAuthMessage('publicar produtos e preços'));
     }
     throw new Error(apiError || firestoreError || 'Erro ao publicar alterações do produto.');
   }
-  broadcastStoreTopic('products', String(product.id));
+
+  const nowMs = Date.now();
+  const mappedOptimistic = mapRawToMarketplaceProduct({
+    ...cleanProduct,
+    updatedAtMs: nowMs,
+  } as unknown as Record<string, unknown>);
+  deletedProductIdsOptimistic.delete(cleanProduct.id);
+  optimisticProductsById.set(cleanProduct.id, {
+    product: mappedOptimistic,
+    updatedAtMs: nowMs,
+  });
+  optimisticCostsById.set(cleanProduct.id, safeCost);
+  broadcastStoreTopic('products', String(cleanProduct.id));
 }
 
 export async function adjustProductStockAdmin(
@@ -1281,19 +1428,56 @@ export async function adjustProductStockAdmin(
   }
 
   let firestoreOk = false;
+  let firestoreError = '';
   const canWriteFirestore = isBootstrappedAdminUser(
     auth.currentUser?.email,
     auth.currentUser?.emailVerified
   );
   if (canWriteFirestore) {
+    const prodPath = `products/${productId}`;
+    const prodRef = doc(db, 'products', String(productId));
     try {
-      await updateDoc(doc(db, 'products', String(productId)), {
-        stock: safeStock,
-        updatedAt: serverTimestamp(),
-      });
+      const existingSnap = await getDoc(prodRef);
+      if (existingSnap.exists() && existingSnap.data()?.createdAt) {
+        await updateDoc(prodRef, {
+          stock: safeStock,
+          updatedAt: serverTimestamp(),
+        });
+      } else if (productSnapshot) {
+        const normalizedImages =
+          productSnapshot.images && productSnapshot.images.length > 0
+            ? productSnapshot.images.filter(Boolean).slice(0, 10)
+            : [productSnapshot.image || '/src/assets/ref/products/ps5-digital.jpg'];
+        await setDoc(prodRef, {
+          id: productId,
+          name: productSnapshot.name.trim().slice(0, 200),
+          cat: productSnapshot.cat.trim().slice(0, 60),
+          emoji: (productSnapshot.emoji || '📦').slice(0, 16),
+          price: Math.max(0.01, Number(productSnapshot.price || 1)),
+          old: Math.max(0, Number(productSnapshot.old || 0)),
+          rating: (productSnapshot.rating || '5,0').slice(0, 16),
+          reviews: Math.max(0, Number(productSnapshot.reviews || 0)),
+          featured: Boolean(productSnapshot.featured),
+          desc: (productSnapshot.desc || '').trim().slice(0, 2000),
+          image: (productSnapshot.image || normalizedImages[0]).slice(0, 500),
+          images: normalizedImages,
+          stock: safeStock,
+          sold: Math.max(0, Math.round(Number(productSnapshot.sold || 0))),
+          warranty: (productSnapshot.warranty || '6 meses com a Brasil Tech').slice(0, 120),
+          condition: (productSnapshot.condition || 'Seminovo revisado').slice(0, 120),
+          specs: mergeCheckoutUrlIntoSpecs(productSnapshot.specs || [], productSnapshot.checkoutUrl),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await updateDoc(prodRef, {
+          stock: safeStock,
+          updatedAt: serverTimestamp(),
+        });
+      }
       firestoreOk = true;
-    } catch {
-      // ignore Firestore mirror failure
+    } catch (err) {
+      firestoreError = logAndFormatFirestoreAdminError(err, OperationType.UPDATE, prodPath);
     }
   }
 
@@ -1301,7 +1485,19 @@ export async function adjustProductStockAdmin(
     if (!apiIsJson && !canWriteFirestore) {
       throw new Error(getStaticHostingAuthMessage('atualizar estoque'));
     }
-    throw new Error(apiError || 'Erro ao atualizar estoque.');
+    throw new Error(apiError || firestoreError || 'Erro ao atualizar estoque.');
+  }
+  const existingOpt = optimisticProductsById.get(productId);
+  if (existingOpt) {
+    optimisticProductsById.set(productId, {
+      product: { ...existingOpt.product, stock: safeStock },
+      updatedAtMs: Date.now(),
+    });
+  } else if (productSnapshot) {
+    optimisticProductsById.set(productId, {
+      product: { ...productSnapshot, stock: safeStock },
+      updatedAtMs: Date.now(),
+    });
   }
   broadcastStoreTopic('products', String(productId));
 }
@@ -1330,6 +1526,7 @@ export async function deleteProductAdmin(productId: number): Promise<void> {
   }
 
   let firestoreOk = false;
+  let firestoreError = '';
   const canWriteFirestore = isBootstrappedAdminUser(
     auth.currentUser?.email,
     auth.currentUser?.emailVerified
@@ -1339,8 +1536,12 @@ export async function deleteProductAdmin(productId: number): Promise<void> {
       await deleteDoc(doc(db, 'products', String(productId)));
       await deleteDoc(doc(db, 'productCosts', String(productId))).catch(() => undefined);
       firestoreOk = true;
-    } catch {
-      // ignore Firestore mirror failure
+    } catch (err) {
+      firestoreError = logAndFormatFirestoreAdminError(
+        err,
+        OperationType.DELETE,
+        `products/${productId}`
+      );
     }
   }
 
@@ -1348,8 +1549,10 @@ export async function deleteProductAdmin(productId: number): Promise<void> {
     if (!apiIsJson && !canWriteFirestore) {
       throw new Error(getStaticHostingAuthMessage('excluir produtos'));
     }
-    throw new Error(apiError || 'Erro ao excluir produto.');
+    throw new Error(apiError || firestoreError || 'Erro ao excluir produto.');
   }
+  optimisticProductsById.delete(productId);
+  deletedProductIdsOptimistic.add(productId);
   broadcastStoreTopic('products', String(productId));
 }
 
@@ -1476,6 +1679,7 @@ export async function updateOrderAdmin(
   }
 
   let firestoreOk = false;
+  let firestoreError = '';
   const canWriteFirestore = isBootstrappedAdminUser(
     auth.currentUser?.email,
     auth.currentUser?.emailVerified
@@ -1489,8 +1693,12 @@ export async function updateOrderAdmin(
         updatedAt: serverTimestamp(),
       });
       firestoreOk = true;
-    } catch {
-      // ignore optional Firestore mirror failure
+    } catch (err) {
+      firestoreError = logAndFormatFirestoreAdminError(
+        err,
+        OperationType.UPDATE,
+        `orders/${orderCode}`
+      );
     }
   }
 
@@ -1498,7 +1706,7 @@ export async function updateOrderAdmin(
     if (!apiIsJson && !canWriteFirestore) {
       throw new Error(getStaticHostingAuthMessage('atualizar pedidos'));
     }
-    throw new Error(apiErrorMessage || 'Erro ao atualizar pedido.');
+    throw new Error(apiErrorMessage || firestoreError || 'Erro ao atualizar pedido.');
   }
   broadcastStoreTopic('orders', orderCode);
 }
@@ -1535,6 +1743,7 @@ export async function saveCouponAdmin(coupon: PersistedCoupon, isNew: boolean): 
   }
 
   let firestoreOk = false;
+  let firestoreError = '';
   const canWriteFirestore = isBootstrappedAdminUser(
     auth.currentUser?.email,
     auth.currentUser?.emailVerified
@@ -1556,8 +1765,12 @@ export async function saveCouponAdmin(coupon: PersistedCoupon, isNew: boolean): 
         await updateDoc(ref, mutable);
       }
       firestoreOk = true;
-    } catch {
-      // ignore optional Firestore mirror failure
+    } catch (err) {
+      firestoreError = logAndFormatFirestoreAdminError(
+        err,
+        OperationType.WRITE,
+        `coupons/${code}`
+      );
     }
   }
 
@@ -1565,7 +1778,7 @@ export async function saveCouponAdmin(coupon: PersistedCoupon, isNew: boolean): 
     if (!apiIsJson && !canWriteFirestore) {
       throw new Error(getStaticHostingAuthMessage('salvar cupons'));
     }
-    throw new Error(apiError || 'Erro ao salvar cupom.');
+    throw new Error(apiError || firestoreError || 'Erro ao salvar cupom.');
   }
   broadcastStoreTopic('coupons', code);
 }
@@ -1595,6 +1808,7 @@ export async function deleteCouponAdmin(code: string): Promise<void> {
   }
 
   let firestoreOk = false;
+  let firestoreError = '';
   const canWriteFirestore = isBootstrappedAdminUser(
     auth.currentUser?.email,
     auth.currentUser?.emailVerified
@@ -1603,8 +1817,12 @@ export async function deleteCouponAdmin(code: string): Promise<void> {
     try {
       await deleteDoc(doc(db, 'coupons', cleanCode));
       firestoreOk = true;
-    } catch {
-      // ignore optional Firestore mirror failure
+    } catch (err) {
+      firestoreError = logAndFormatFirestoreAdminError(
+        err,
+        OperationType.DELETE,
+        `coupons/${cleanCode}`
+      );
     }
   }
 
@@ -1612,7 +1830,7 @@ export async function deleteCouponAdmin(code: string): Promise<void> {
     if (!apiIsJson && !canWriteFirestore) {
       throw new Error(getStaticHostingAuthMessage('excluir cupons'));
     }
-    throw new Error(apiError || 'Erro ao excluir cupom.');
+    throw new Error(apiError || firestoreError || 'Erro ao excluir cupom.');
   }
   broadcastStoreTopic('coupons', cleanCode);
 }
@@ -1725,6 +1943,7 @@ export async function answerQuestionAdmin(docId: string, answer: string): Promis
   }
 
   let firestoreOk = false;
+  let firestoreError = '';
   const canWriteFirestore = isBootstrappedAdminUser(
     auth.currentUser?.email,
     auth.currentUser?.emailVerified
@@ -1738,8 +1957,12 @@ export async function answerQuestionAdmin(docId: string, answer: string): Promis
         updatedAt: serverTimestamp(),
       });
       firestoreOk = true;
-    } catch {
-      // ignore optional Firestore mirror failure
+    } catch (err) {
+      firestoreError = logAndFormatFirestoreAdminError(
+        err,
+        OperationType.UPDATE,
+        `questions/${docId}`
+      );
     }
   }
 
@@ -1747,7 +1970,7 @@ export async function answerQuestionAdmin(docId: string, answer: string): Promis
     if (!apiIsJson && !canWriteFirestore) {
       throw new Error(getStaticHostingAuthMessage('responder perguntas'));
     }
-    throw new Error(apiError || 'Erro ao responder pergunta.');
+    throw new Error(apiError || firestoreError || 'Erro ao responder pergunta.');
   }
   broadcastStoreTopic('questions', docId);
 }
@@ -1770,6 +1993,7 @@ export async function deleteQuestionAdmin(docId: string): Promise<void> {
   }
 
   let firestoreOk = false;
+  let firestoreError = '';
   const canWriteFirestore = isBootstrappedAdminUser(
     auth.currentUser?.email,
     auth.currentUser?.emailVerified
@@ -1778,8 +2002,12 @@ export async function deleteQuestionAdmin(docId: string): Promise<void> {
     try {
       await deleteDoc(doc(db, 'questions', docId));
       firestoreOk = true;
-    } catch {
-      // ignore optional Firestore mirror failure
+    } catch (err) {
+      firestoreError = logAndFormatFirestoreAdminError(
+        err,
+        OperationType.DELETE,
+        `questions/${docId}`
+      );
     }
   }
 
@@ -1787,7 +2015,7 @@ export async function deleteQuestionAdmin(docId: string): Promise<void> {
     if (!apiIsJson && !canWriteFirestore) {
       throw new Error(getStaticHostingAuthMessage('remover perguntas'));
     }
-    throw new Error(apiError || 'Erro ao remover pergunta.');
+    throw new Error(apiError || firestoreError || 'Erro ao remover pergunta.');
   }
   broadcastStoreTopic('questions', docId);
 }
@@ -1818,6 +2046,7 @@ export async function moderateReviewAdmin(
   }
 
   let firestoreOk = false;
+  let firestoreError = '';
   const canWriteFirestore = isBootstrappedAdminUser(
     auth.currentUser?.email,
     auth.currentUser?.emailVerified
@@ -1829,8 +2058,12 @@ export async function moderateReviewAdmin(
         updatedAt: serverTimestamp(),
       });
       firestoreOk = true;
-    } catch {
-      // ignore optional Firestore mirror failure
+    } catch (err) {
+      firestoreError = logAndFormatFirestoreAdminError(
+        err,
+        OperationType.UPDATE,
+        `reviews/${docId}`
+      );
     }
   }
 
@@ -1838,7 +2071,7 @@ export async function moderateReviewAdmin(
     if (!apiIsJson && !canWriteFirestore) {
       throw new Error(getStaticHostingAuthMessage('moderar avaliações'));
     }
-    throw new Error(apiError || 'Erro ao moderar avaliação.');
+    throw new Error(apiError || firestoreError || 'Erro ao moderar avaliação.');
   }
   broadcastStoreTopic('reviews', docId);
 }
@@ -1861,6 +2094,7 @@ export async function deleteReviewAdmin(docId: string): Promise<void> {
   }
 
   let firestoreOk = false;
+  let firestoreError = '';
   const canWriteFirestore = isBootstrappedAdminUser(
     auth.currentUser?.email,
     auth.currentUser?.emailVerified
@@ -1869,8 +2103,12 @@ export async function deleteReviewAdmin(docId: string): Promise<void> {
     try {
       await deleteDoc(doc(db, 'reviews', docId));
       firestoreOk = true;
-    } catch {
-      // ignore optional Firestore mirror failure
+    } catch (err) {
+      firestoreError = logAndFormatFirestoreAdminError(
+        err,
+        OperationType.DELETE,
+        `reviews/${docId}`
+      );
     }
   }
 
@@ -1878,7 +2116,7 @@ export async function deleteReviewAdmin(docId: string): Promise<void> {
     if (!apiIsJson && !canWriteFirestore) {
       throw new Error(getStaticHostingAuthMessage('excluir avaliações'));
     }
-    throw new Error(apiError || 'Erro ao excluir avaliação.');
+    throw new Error(apiError || firestoreError || 'Erro ao excluir avaliação.');
   }
   broadcastStoreTopic('reviews', docId);
 }
@@ -1901,6 +2139,7 @@ export async function deleteOrderAdmin(orderCode: string): Promise<void> {
   }
 
   let firestoreOk = false;
+  let firestoreError = '';
   const canWriteFirestore = isBootstrappedAdminUser(
     auth.currentUser?.email,
     auth.currentUser?.emailVerified
@@ -1909,8 +2148,12 @@ export async function deleteOrderAdmin(orderCode: string): Promise<void> {
     try {
       await deleteDoc(doc(db, 'orders', orderCode));
       firestoreOk = true;
-    } catch {
-      // ignore optional Firestore mirror failure
+    } catch (err) {
+      firestoreError = logAndFormatFirestoreAdminError(
+        err,
+        OperationType.DELETE,
+        `orders/${orderCode}`
+      );
     }
   }
 
@@ -1918,7 +2161,7 @@ export async function deleteOrderAdmin(orderCode: string): Promise<void> {
     if (!apiIsJson && !canWriteFirestore) {
       throw new Error(getStaticHostingAuthMessage('remover pedidos'));
     }
-    throw new Error(apiError || 'Erro ao remover pedido.');
+    throw new Error(apiError || firestoreError || 'Erro ao remover pedido.');
   }
   broadcastStoreTopic('orders', orderCode);
 }
@@ -1954,6 +2197,7 @@ export async function deductOrderStockAdmin(
   }
 
   let firestoreUpdated = 0;
+  let firestoreError = '';
   const canWriteFirestore = isBootstrappedAdminUser(
     auth.currentUser?.email,
     auth.currentUser?.emailVerified
@@ -1974,8 +2218,9 @@ export async function deductOrderStockAdmin(
       if (firestoreUpdated > 0) {
         await batch.commit();
       }
-    } catch {
+    } catch (err) {
       firestoreUpdated = 0;
+      firestoreError = logAndFormatFirestoreAdminError(err, OperationType.UPDATE, 'products');
     }
   }
 
@@ -1983,7 +2228,7 @@ export async function deductOrderStockAdmin(
     if (!apiIsJson && !canWriteFirestore) {
       throw new Error(getStaticHostingAuthMessage('baixar estoque'));
     }
-    throw new Error(apiError || 'Erro ao baixar estoque.');
+    throw new Error(apiError || firestoreError || 'Erro ao baixar estoque.');
   }
   broadcastStoreTopic('products');
   return apiOk ? apiUpdated : firestoreUpdated;
@@ -2119,19 +2364,40 @@ export async function saveStoreSettingsAdmin(settings: StoreSettings): Promise<v
   }
 
   let firestoreOk = false;
+  let firestoreError = '';
   const canWriteFirestore = isBootstrappedAdminUser(
     auth.currentUser?.email,
     auth.currentUser?.emailVerified
   );
   if (canWriteFirestore) {
+    const settingsRef = doc(db, 'storeSettings', 'public');
     try {
-      await setDoc(doc(db, 'storeSettings', 'public'), {
+      const existingSnap = await getDoc(settingsRef).catch(() => null);
+      const existingData = existingSnap?.exists()
+        ? (existingSnap.data() as Record<string, unknown>)
+        : {};
+      await setDoc(settingsRef, {
         ...payload,
+        ...(typeof existingData.metaPixelId === 'string'
+          ? { metaPixelId: existingData.metaPixelId.slice(0, 40) }
+          : {}),
+        ...(typeof existingData.installmentsMax === 'number'
+          ? {
+              installmentsMax: Math.min(
+                24,
+                Math.max(1, Math.round(existingData.installmentsMax))
+              ),
+            }
+          : {}),
         updatedAt: serverTimestamp(),
       });
       firestoreOk = true;
-    } catch {
-      // ignore optional Firestore mirror failure
+    } catch (err) {
+      firestoreError = logAndFormatFirestoreAdminError(
+        err,
+        OperationType.WRITE,
+        'storeSettings/public'
+      );
     }
   }
 
@@ -2139,7 +2405,7 @@ export async function saveStoreSettingsAdmin(settings: StoreSettings): Promise<v
     if (!apiIsJson && !canWriteFirestore) {
       throw new Error(getStaticHostingAuthMessage('salvar configurações da loja'));
     }
-    throw new Error(apiError || 'Erro ao salvar configurações da loja.');
+    throw new Error(apiError || firestoreError || 'Erro ao salvar configurações da loja.');
   }
   broadcastStoreTopic('store-settings');
 }
@@ -2240,26 +2506,15 @@ const LOCAL_TRACKINGS_STORAGE_KEY = 'bt_local_trackings_v1';
 const TRACKING_UPDATED_EVENT = 'bt-tracking-updated';
 
 export function formatCpfMask(raw: string): string {
-  const digits = raw.replace(/\D/g, '').slice(0, 11);
-  if (digits.length <= 3) return digits;
-  if (digits.length <= 6) return `${digits.slice(0, 3)}.${digits.slice(3)}`;
-  if (digits.length <= 9) return `${digits.slice(0, 3)}.${digits.slice(3, 6)}.${digits.slice(6)}`;
-  return `${digits.slice(0, 3)}.${digits.slice(3, 6)}.${digits.slice(6, 9)}-${digits.slice(9, 11)}`;
+  return formatCpfValue(raw);
 }
 
 export function maskCpfForPublic(raw: string): string {
-  const digits = raw.replace(/\D/g, '');
-  if (digits.length < 6) return '';
-  const mid = digits.slice(3, Math.min(9, digits.length - 2));
-  return `***.${mid.slice(0, 3)}.${mid.slice(3) || '***'}-**`;
+  return maskCpfPublic(raw);
 }
 
 export function formatPhoneMask(raw: string): string {
-  const d = raw.replace(/\D/g, '').slice(0, 11);
-  if (d.length === 0) return '';
-  if (d.length <= 2) return `(${d}`;
-  if (d.length <= 7) return `(${d.slice(0, 2)}) ${d.slice(2)}`;
-  return `(${d.slice(0, 2)}) ${d.slice(2, 7)}-${d.slice(7)}`;
+  return formatPhoneValue(raw);
 }
 
 export function normalizeWhatsAppDigits(rawPhone: string): string {
@@ -2285,8 +2540,7 @@ export const TRACKING_STAGE_DESCRIPTIONS = [
 ] as const;
 
 export function defaultProgressFromStep(step: number): number {
-  const map: Record<number, number> = { 0: 10, 1: 28, 2: 56, 3: 85, 4: 100 };
-  return map[Math.min(4, Math.max(0, Math.round(step)))] ?? 10;
+  return defaultRouteProgressFromStep(step);
 }
 
 export function buildTrackingWhatsAppMessage(
@@ -2484,34 +2738,15 @@ function deleteLocalTracking(code: string): void {
 }
 
 export function sanitizeTrackingCodeForAdmin(raw: string): string {
-  return raw
-    .trim()
-    .toUpperCase()
-    .replace(/\s+/g, '-')
-    .replace(/[^A-Z0-9_-]/g, '')
-    .slice(0, 60);
+  return sanitizeTrackingCode(raw);
 }
 
 export function normalizeTrackingLookupInput(raw: string): string {
-  let candidate = raw.trim();
-  const routeMatch = candidate.match(/rastreio\/([^?#/\s]+)/i);
-  if (routeMatch && routeMatch[1]) {
-    try {
-      candidate = decodeURIComponent(routeMatch[1]);
-    } catch {
-      candidate = routeMatch[1];
-    }
-  }
-  return candidate
-    .replace(/^#+/, '')
-    .replace(/\s+/g, '')
-    .toUpperCase()
-    .replace(/[^A-Z0-9_-]/g, '')
-    .slice(0, 60);
+  return normalizeTrackingLookup(raw);
 }
 
 export function isValidTrackingCodeFormat(code: string): boolean {
-  return /^[A-Z0-9_-]{3,60}$/.test(code);
+  return isValidTrackingCode(code);
 }
 
 function mapTrackingDoc(id: string, data: Record<string, unknown>): PersistedTracking {
@@ -2935,80 +3170,13 @@ export async function upsertTrackingAdmin(payload: {
   statusNote: string;
   active: boolean;
 }): Promise<PersistedTracking> {
-  const cleanCode = sanitizeTrackingCodeForAdmin(payload.code);
-  if (!isValidTrackingCodeFormat(cleanCode)) {
-    throw new Error('Código de rastreio inválido. Use ao menos 3 letras ou números.');
-  }
-  const nowLabel = new Date().toLocaleString('pt-BR').slice(0, 60);
-  const statusStep = Math.min(4, Math.max(0, Math.round(Number(payload.statusStep) || 0)));
-  const originCityState = (payload.originCityState?.trim() || 'Curitiba - PR').slice(0, 120);
-  const destinationCityState = (
-    payload.destinationCityState?.trim() ||
-    payload.cityState.trim() ||
-    'São Paulo - SP'
-  ).slice(0, 120);
-  const currentLocation = (
-    payload.currentLocation?.trim() ||
-    (statusStep >= 4 ? destinationCityState : originCityState)
-  ).slice(0, 160);
-  const routeProgress =
-    typeof payload.routeProgress === 'number'
-      ? Math.min(100, Math.max(0, Math.round(payload.routeProgress)))
-      : defaultProgressFromStep(statusStep);
-  const cleanCpf = formatCpfMask(payload.customerCpf || '').slice(0, 30);
-  const cleanPhone = formatPhoneMask(payload.customerPhone || '').slice(0, 30);
-  const cleanAddress = (payload.customerAddress || '').trim().slice(0, 300);
-  const cleanCep = (payload.customerCep || '').trim().slice(0, 20);
-  const maskedCpf = maskCpfForPublic(cleanCpf).slice(0, 30);
-  const invoiceNumber = (
-    payload.invoiceNumber?.trim() ||
-    `NFE-${cleanCode.replace(/[^0-9]/g, '').slice(0, 6) || '001482'}`
-  ).slice(0, 40);
-  const parsedOrderTotal = Number(payload.orderTotal ?? 0);
-  const orderTotal = Number.isFinite(parsedOrderTotal)
-    ? Math.min(5000000, Math.max(0, parsedOrderTotal))
-    : 0;
-  const parsedWeightKg = Number(payload.weightKg ?? 1.2);
-  const weightKg = Number.isFinite(parsedWeightKg)
-    ? Math.max(0.1, Math.min(500, parsedWeightKg))
-    : 1.2;
-
-  const safeCustomerLabel = (payload.customerLabel.trim() || 'Cliente Brasil Tech').slice(0, 80);
-  const safeProductSummary = (payload.productSummary.trim() || 'Pedido Brasil Tech').slice(0, 240);
-  const safeDestination = (
-    destinationCityState.length >= 2 ? destinationCityState : 'São Paulo - SP'
-  ).slice(0, 120);
-  const rawShipping = payload.shippingLabel.trim();
-  const safeShippingLabel = (
-    rawShipping.length >= 2 ? rawShipping : 'Correios SEDEX • Brasil Tech Express'
-  ).slice(0, 120);
-
-  const existingLocal = readLocalTrackings()[cleanCode];
-  let resultTracking: PersistedTracking = {
-    code: cleanCode,
-    orderCode: payload.orderCode.trim().slice(0, 40),
-    customerLabel: safeCustomerLabel,
-    maskedCpf,
-    customerCpf: cleanCpf,
-    customerPhone: cleanPhone,
-    customerAddress: cleanAddress,
-    customerCep: cleanCep,
-    productSummary: safeProductSummary,
-    cityState: safeDestination,
-    originCityState,
-    destinationCityState: safeDestination,
-    currentLocation,
-    routeProgress,
-    invoiceNumber,
-    orderTotal,
-    weightKg,
-    shippingLabel: safeShippingLabel,
-    statusStep,
-    statusNote: payload.statusNote.trim().slice(0, 300),
-    active: Boolean(payload.active),
-    createdAtLabel: existingLocal?.createdAtLabel || nowLabel,
-    updatedAtLabel: nowLabel,
-  };
+  const preCleanCode = sanitizeTrackingCodeForAdmin(payload.code);
+  const existingLocal = preCleanCode ? readLocalTrackings()[preCleanCode] : undefined;
+  const bundle = buildTrackingWriteBundle(payload, {
+    existingCreatedAtLabel: existingLocal?.createdAtLabel,
+  });
+  const cleanCode = bundle.tracking.code;
+  let resultTracking: PersistedTracking = bundle.tracking;
 
   // Persist to shared server first (retry once on transient error; only consider success when valid JSON is returned)
   let apiOk = false;
@@ -3059,31 +3227,10 @@ export async function upsertTrackingAdmin(payload: {
   if (canWriteFirestore) {
     const ref = doc(db, 'trackings', cleanCode);
     const privRef = doc(db, 'trackings', cleanCode, 'private', 'details');
-    const publicData = {
-      orderCode: resultTracking.orderCode,
-      customerLabel: resultTracking.customerLabel,
-      maskedCpf,
-      productSummary: resultTracking.productSummary,
-      cityState: safeDestination,
-      originCityState,
-      destinationCityState: safeDestination,
-      currentLocation,
-      routeProgress,
-      invoiceNumber,
-      orderTotal,
-      weightKg,
-      shippingLabel: resultTracking.shippingLabel,
-      statusStep,
-      statusNote: resultTracking.statusNote,
-      active: resultTracking.active,
-      updatedAtLabel: resultTracking.updatedAtLabel,
-    };
+    const publicData = bundle.publicData;
+    const legacyPublicData = bundle.legacyPublicData;
     const privateData = {
-      code: cleanCode,
-      customerCpf: cleanCpf,
-      customerPhone: cleanPhone,
-      customerAddress: cleanAddress,
-      customerCep: cleanCep,
+      ...bundle.privateData,
       updatedAt: serverTimestamp(),
     };
 
@@ -3100,17 +3247,59 @@ export async function upsertTrackingAdmin(payload: {
       await freshBatch.commit();
     };
 
+    const commitLegacyPublicOnly = async (
+      existingSnapExists: boolean,
+      existingData: Record<string, unknown> | null
+    ) => {
+      const canUpdateLegacy =
+        existingSnapExists &&
+        Boolean(existingData?.createdAt) &&
+        typeof existingData?.createdAtLabel === 'string' &&
+        existingData.createdAtLabel.length <= 60 &&
+        typeof existingData?.code === 'string';
+
+      if (canUpdateLegacy) {
+        try {
+          await updateDoc(ref, {
+            ...legacyPublicData,
+            updatedAt: serverTimestamp(),
+          });
+          return;
+        } catch {
+          // If legacy update fails due to extra fields on existing doc, recreate cleanly below
+        }
+      }
+
+      if (existingSnapExists) {
+        await deleteDoc(ref).catch(() => undefined);
+      }
+      const fallbackCreatedLabel = String(
+        existingData?.createdAtLabel || resultTracking.createdAtLabel
+      ).slice(0, 60);
+      await setDoc(ref, {
+        code: cleanCode,
+        ...legacyPublicData,
+        createdAtLabel: fallbackCreatedLabel,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    };
+
+    let existingSnapExists = false;
+    let existingData: Record<string, unknown> | null = null;
     try {
       const existingSnap = await getDoc(ref);
-      const existingData = existingSnap.exists()
-        ? (existingSnap.data() as Record<string, unknown>)
-        : null;
+      existingSnapExists = existingSnap.exists();
+      existingData = existingSnapExists ? (existingSnap.data() as Record<string, unknown>) : null;
 
-      if (!existingSnap.exists()) {
+      if (!existingSnapExists) {
         await commitCreateFresh(resultTracking.createdAtLabel);
         firestoreOk = true;
-      } else if (!existingData?.createdAt || !existingData?.createdAtLabel || typeof existingData?.code !== 'string') {
-        // Legacy/partial doc cannot pass `update` rule immutable checks -> recreate cleanly
+      } else if (
+        !existingData?.createdAt ||
+        !existingData?.createdAtLabel ||
+        typeof existingData?.code !== 'string'
+      ) {
         await deleteDoc(ref).catch(() => undefined);
         await commitCreateFresh(
           String(existingData?.createdAtLabel || resultTracking.createdAtLabel)
@@ -3127,7 +3316,6 @@ export async function upsertTrackingAdmin(payload: {
           await batch.commit();
           firestoreOk = true;
         } catch {
-          // If an unexpected legacy field caused update validation failure, delete and recreate cleanly
           await deleteDoc(ref).catch(() => undefined);
           await commitCreateFresh(
             String(existingData?.createdAtLabel || resultTracking.createdAtLabel)
@@ -3136,7 +3324,26 @@ export async function upsertTrackingAdmin(payload: {
         }
       }
     } catch (err) {
-      firestoreError = err instanceof Error ? err.message : '';
+      if (isFirestorePermissionDeniedError(err)) {
+        try {
+          await commitLegacyPublicOnly(existingSnapExists, existingData);
+          firestoreOk = true;
+          resultTracking = { ...resultTracking, legacyRulesSynced: true };
+          notifyFirestoreRulesStale(true);
+        } catch (legacyErr) {
+          firestoreError = logAndFormatFirestoreAdminError(
+            legacyErr,
+            OperationType.WRITE,
+            `trackings/${cleanCode}`
+          );
+        }
+      } else {
+        firestoreError = logAndFormatFirestoreAdminError(
+          err,
+          OperationType.WRITE,
+          `trackings/${cleanCode}`
+        );
+      }
     }
   }
 
@@ -3145,7 +3352,7 @@ export async function upsertTrackingAdmin(payload: {
       throw new Error(getStaticHostingAuthMessage('criar e liberar rastreios'));
     }
     if (firestoreError) {
-      throw new Error(`Erro ao gravar rastreio no Firebase: ${firestoreError}`);
+      throw new Error(firestoreError);
     }
     throw new Error(
       apiErrorMsg ||
@@ -3255,55 +3462,157 @@ export function subscribeStorefrontContent(
 ): () => void {
   ensureStoreSyncHub();
   let disposed = false;
+  let serverContent: Partial<StorefrontContentState> | null = null;
+  let firestoreBanners: StoreBanner[] = [];
+  let firestoreCategories: StoreCategory[] = [];
+  let firestoreMetaPixelId: string | undefined;
+  let firestoreInstallmentsMax: number | undefined;
+
+  const emitMerged = () => {
+    if (disposed) return;
+    const localFallback = readLocalStorefrontContent();
+    const merged: StorefrontContentState = {
+      banners:
+        serverContent && Array.isArray(serverContent.banners) && serverContent.banners.length > 0
+          ? serverContent.banners
+          : firestoreBanners.length > 0
+            ? firestoreBanners
+            : localFallback?.banners || DEFAULT_BANNERS,
+      categories:
+        serverContent &&
+        Array.isArray(serverContent.categories) &&
+        serverContent.categories.length > 0
+          ? serverContent.categories
+          : firestoreCategories.length > 0
+            ? firestoreCategories
+            : localFallback?.categories || DEFAULT_CATEGORIES,
+      metaPixelId:
+        serverContent && typeof serverContent.metaPixelId === 'string'
+          ? serverContent.metaPixelId
+          : typeof firestoreMetaPixelId === 'string'
+            ? firestoreMetaPixelId
+            : localFallback?.metaPixelId || '',
+      installmentsMax:
+        serverContent && typeof serverContent.installmentsMax === 'number'
+          ? serverContent.installmentsMax
+          : typeof firestoreInstallmentsMax === 'number'
+            ? firestoreInstallmentsMax
+            : localFallback?.installmentsMax || 12,
+    };
+    onData(merged);
+  };
 
   const loadFromServer = async () => {
     try {
       const res = await fetch('/api/storefront-content', { cache: 'no-store' });
       const parsed = await readJsonApiResponse<Partial<StorefrontContentState>>(res);
-      if (!res.ok || !parsed.isJson || !parsed.data || disposed) {
-        const localFallback = readLocalStorefrontContent();
-        if (localFallback && !disposed) {
-          onData(localFallback);
-        }
-        return;
-      }
-      const data = parsed.data;
-      const localFallback = readLocalStorefrontContent();
-      const merged: StorefrontContentState = {
-        banners:
-          Array.isArray(data.banners) && data.banners.length > 0
-            ? data.banners
-            : localFallback?.banners || DEFAULT_BANNERS,
-        categories:
-          Array.isArray(data.categories) && data.categories.length > 0
-            ? data.categories
-            : localFallback?.categories || DEFAULT_CATEGORIES,
-        metaPixelId:
-          typeof data.metaPixelId === 'string'
-            ? data.metaPixelId
-            : localFallback?.metaPixelId || '',
-        installmentsMax:
-          typeof data.installmentsMax === 'number'
-            ? data.installmentsMax
-            : localFallback?.installmentsMax || 12,
-      };
-      if (!disposed) {
-        onData(merged);
+      if (res.ok && parsed.isJson && parsed.data && !disposed) {
+        serverContent = parsed.data;
       }
     } catch {
-      const local = readLocalStorefrontContent();
-      if (!disposed) {
-        onData(local || DEFAULT_STOREFRONT_CONTENT);
-      }
+      // Keep Firestore / local fallback when server API is unreachable
     }
+    emitMerged();
   };
 
   loadFromServer();
-  const handleLocalUpdate = () => {
-    const local = readLocalStorefrontContent();
-    if (local && !disposed) {
-      onData(local);
+
+  const isBootstrapped = isBootstrappedAdminUser(
+    auth.currentUser?.email,
+    auth.currentUser?.emailVerified
+  );
+  const bannersSource = isBootstrapped
+    ? collection(db, 'banners')
+    : query(collection(db, 'banners'), where('active', '==', true));
+  const categoriesSource = isBootstrapped
+    ? collection(db, 'categories')
+    : query(collection(db, 'categories'), where('active', '==', true));
+
+  const unsubBanners = onSnapshot(
+    bannersSource,
+    (snap) => {
+      firestoreBanners = snap.docs
+        .map((d) => {
+          const data = d.data();
+          const rawDiv = String(data.targetDivision || 'all');
+          const targetDivision: StoreBanner['targetDivision'] =
+            rawDiv === 'iphones' ||
+            rawDiv === 'android' ||
+            rawDiv === 'gamer' ||
+            rawDiv === 'ofertas'
+              ? rawDiv
+              : 'all';
+          return {
+            id: String(data.id || d.id),
+            slot: data.slot === 'hero' ? 'hero' : 'secondary',
+            badge: String(data.badge || ''),
+            title: String(data.title || 'Banner'),
+            subtitle: String(data.subtitle || ''),
+            ctaLabel: String(data.ctaLabel || ''),
+            targetDivision,
+            targetCategory: String(data.targetCategory || ''),
+            image: String(data.image || ''),
+            order: Number(data.order ?? 0),
+            active: data.active !== false,
+          } satisfies StoreBanner;
+        })
+        .sort((a, b) => a.order - b.order);
+      emitMerged();
+    },
+    () => {
+      emitMerged();
     }
+  );
+
+  const unsubCategories = onSnapshot(
+    categoriesSource,
+    (snap) => {
+      firestoreCategories = snap.docs
+        .map((d) => {
+          const data = d.data();
+          const rawDiv = String(data.division || 'all');
+          const division: StoreCategory['division'] =
+            rawDiv === 'mobile' || rawDiv === 'gamer' ? rawDiv : 'all';
+          return {
+            id: String(data.id || d.id),
+            name: String(data.name || ''),
+            slug: String(data.slug || ''),
+            division,
+            description: String(data.description || ''),
+            image: String(data.image || ''),
+            order: Number(data.order ?? 0),
+            active: data.active !== false,
+          } satisfies StoreCategory;
+        })
+        .sort((a, b) => a.order - b.order);
+      emitMerged();
+    },
+    () => {
+      emitMerged();
+    }
+  );
+
+  const unsubSettings = onSnapshot(
+    doc(db, 'storeSettings', 'public'),
+    (snap) => {
+      if (snap.exists()) {
+        const data = snap.data();
+        if (typeof data.metaPixelId === 'string') {
+          firestoreMetaPixelId = data.metaPixelId;
+        }
+        if (typeof data.installmentsMax === 'number') {
+          firestoreInstallmentsMax = data.installmentsMax;
+        }
+        emitMerged();
+      }
+    },
+    () => {
+      // ignore snapshot fallback
+    }
+  );
+
+  const handleLocalUpdate = () => {
+    emitMerged();
     loadFromServer();
   };
   const handleSseStorefront = (ev: Event) => {
@@ -3318,6 +3627,9 @@ export function subscribeStorefrontContent(
   }
   return () => {
     disposed = true;
+    unsubBanners();
+    unsubCategories();
+    unsubSettings();
     if (typeof window !== 'undefined') {
       window.removeEventListener(STOREFRONT_CONTENT_EVENT, handleLocalUpdate);
       window.removeEventListener(STORE_SYNC_EVENT, handleSseStorefront);
@@ -3354,21 +3666,52 @@ export async function saveStorefrontContentAdmin(
   }
 
   let firestoreOk = false;
+  let firestoreError = '';
   const canWriteFirestore = isBootstrappedAdminUser(
     auth.currentUser?.email,
     auth.currentUser?.emailVerified
   );
   if (canWriteFirestore) {
     try {
+      const settingsRef = doc(db, 'storeSettings', 'public');
+      const existingSettingsSnap = await getDoc(settingsRef).catch(() => null);
+      const existingSettings = existingSettingsSnap?.exists()
+        ? (existingSettingsSnap.data() as Partial<StoreSettings>)
+        : {};
+      const mergedSettings = {
+        storeName: String(existingSettings.storeName || DEFAULT_STORE_SETTINGS.storeName).slice(0, 100),
+        cnpj: String(existingSettings.cnpj || DEFAULT_STORE_SETTINGS.cnpj).slice(0, 40),
+        address: String(existingSettings.address || DEFAULT_STORE_SETTINGS.address).slice(0, 200),
+        phone: String(existingSettings.phone || DEFAULT_STORE_SETTINGS.phone).slice(0, 30),
+        whatsappDigits: String(
+          existingSettings.whatsappDigits || DEFAULT_STORE_SETTINGS.whatsappDigits
+        ).slice(0, 20),
+        email: String(existingSettings.email || DEFAULT_STORE_SETTINGS.email).slice(0, 160),
+        expressShippingPrice: Number(
+          existingSettings.expressShippingPrice ?? DEFAULT_STORE_SETTINGS.expressShippingPrice
+        ),
+        standardShippingPrice: Number(
+          existingSettings.standardShippingPrice ?? DEFAULT_STORE_SETTINGS.standardShippingPrice
+        ),
+        pixDiscountPercent: Number(
+          existingSettings.pixDiscountPercent ?? DEFAULT_STORE_SETTINGS.pixDiscountPercent
+        ),
+        metaPixelId: payload.metaPixelId,
+        installmentsMax: payload.installmentsMax,
+        updatedAt: serverTimestamp(),
+      };
+
       const batch = writeBatch(db);
       payload.banners.forEach((b, idx) => {
-        const cleanId = String(b.id || `ban_${idx}`).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 60);
-        if (!cleanId) return;
+        const cleanId =
+          String(b.id || `ban_${idx}`)
+            .replace(/[^a-zA-Z0-9_-]/g, '')
+            .slice(0, 60) || `ban_${idx}`;
         batch.set(doc(db, 'banners', cleanId), {
           id: cleanId,
           slot: b.slot === 'hero' ? 'hero' : 'secondary',
           badge: String(b.badge || '').slice(0, 80),
-          title: String(b.title || 'Banner').slice(0, 160),
+          title: (String(b.title || '').trim() || 'Banner Brasil Tech').slice(0, 160),
           subtitle: String(b.subtitle || '').slice(0, 320),
           ctaLabel: String(b.ctaLabel || '').slice(0, 60),
           targetDivision: String(b.targetDivision || 'all').slice(0, 60),
@@ -3379,15 +3722,64 @@ export async function saveStorefrontContentAdmin(
           updatedAt: serverTimestamp(),
         });
       });
+
+      payload.categories.forEach((c, idx) => {
+        const cleanId =
+          String(c.id || `cat_${idx}`)
+            .replace(/[^a-zA-Z0-9_-]/g, '')
+            .slice(0, 60) || `cat_${idx}`;
+        const division: StoreCategory['division'] =
+          c.division === 'mobile' || c.division === 'gamer' ? c.division : 'all';
+        batch.set(doc(db, 'categories', cleanId), {
+          id: cleanId,
+          name: (String(c.name || '').trim() || `Categoria ${idx + 1}`).slice(0, 80),
+          slug: (String(c.slug || '').trim() || cleanId).slice(0, 80),
+          division,
+          description: String(c.description || '').slice(0, 200),
+          image: String(c.image || '').slice(0, 500),
+          order: idx,
+          active: c.active !== false,
+          updatedAt: serverTimestamp(),
+        });
+      });
+
+      batch.set(settingsRef, mergedSettings);
       await batch.commit();
       firestoreOk = true;
-    } catch {
+    } catch (err) {
       firestoreOk = false;
+      if (isFirestorePermissionDeniedError(err)) {
+        // Still save Meta Pixel + max installments under storeSettings/public if rules are legacy
+        await setDoc(doc(db, 'storeSettings', 'public'), {
+          storeName: String(DEFAULT_STORE_SETTINGS.storeName),
+          cnpj: String(DEFAULT_STORE_SETTINGS.cnpj),
+          address: String(DEFAULT_STORE_SETTINGS.address),
+          phone: String(DEFAULT_STORE_SETTINGS.phone),
+          whatsappDigits: String(DEFAULT_STORE_SETTINGS.whatsappDigits),
+          email: String(DEFAULT_STORE_SETTINGS.email),
+          expressShippingPrice: Number(DEFAULT_STORE_SETTINGS.expressShippingPrice),
+          standardShippingPrice: Number(DEFAULT_STORE_SETTINGS.standardShippingPrice),
+          pixDiscountPercent: Number(DEFAULT_STORE_SETTINGS.pixDiscountPercent),
+          metaPixelId: payload.metaPixelId,
+          installmentsMax: payload.installmentsMax,
+          updatedAt: serverTimestamp(),
+        }).catch(() => undefined);
+      }
+      firestoreError = logAndFormatFirestoreAdminError(
+        err,
+        OperationType.WRITE,
+        'banners / categories'
+      );
     }
   }
 
-  if (!apiOk && !firestoreOk && apiIsJson) {
-    throw new Error(apiError || 'Erro ao salvar banners e categorias no servidor.');
+  if (!apiOk && !firestoreOk) {
+    if (!apiIsJson && !canWriteFirestore) {
+      throw new Error(getStaticHostingAuthMessage('publicar banners e categorias'));
+    }
+    throw new Error(
+      apiError || firestoreError || 'Erro ao salvar banners e categorias no servidor.'
+    );
   }
 
   if (typeof window !== 'undefined') {

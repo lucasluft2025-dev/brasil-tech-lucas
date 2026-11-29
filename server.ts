@@ -439,7 +439,7 @@ async function startServer() {
       return;
     }
     const key = String(prodId);
-    storeDataState.productsById[key] = { ...prod, id: prodId };
+    storeDataState.productsById[key] = { ...prod, id: prodId, updatedAtMs: Date.now() };
     storeDataState.deletedProductIds = storeDataState.deletedProductIds.filter((id) => id !== prodId);
     if (typeof body.costPrice === 'number' && Number.isFinite(body.costPrice)) {
       storeDataState.costs[key] = Math.max(0, Number(body.costPrice));
@@ -464,7 +464,7 @@ async function startServer() {
     const nextStock = Math.max(0, Math.round(Number(body.stock ?? 0)));
     const key = String(prodId);
     const base = storeDataState.productsById[key] || body.product || { id: prodId };
-    storeDataState.productsById[key] = { ...base, id: prodId, stock: nextStock };
+    storeDataState.productsById[key] = { ...base, id: prodId, stock: nextStock, updatedAtMs: Date.now() };
     storeDataState.deletedProductIds = storeDataState.deletedProductIds.filter((id) => id !== prodId);
     persistStoreData();
     broadcastStoreEvent('products', key);
@@ -499,6 +499,7 @@ async function startServer() {
         id: idNum,
         stock: Math.max(0, curStock - qty),
         sold: curSold + qty,
+        updatedAtMs: Date.now(),
       };
       updated += 1;
     });

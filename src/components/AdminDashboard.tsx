@@ -12,6 +12,7 @@ import {
 import {
   CostMap,
   DEFAULT_STOREFRONT_CONTENT,
+  FIRESTORE_RULES_STALE_EVENT,
   PersistedAdmin,
   PersistedCoupon,
   PersistedNewsletter,
@@ -58,6 +59,9 @@ import {
 } from '../services/firestoreStore';
 import { LiveTrackingMap } from './LiveTrackingMap';
 import { TrackingDocumentsModal } from './TrackingDocumentsModal';
+import { FirebaseDomainAuthNotice } from './FirebaseDomainAuthNotice';
+import { FirestoreRulesSyncNotice } from './FirestoreRulesSyncNotice';
+import { parseBrMoneyInput } from '../lib/priceParsing';
 import {
   downloadDanfePdf,
   downloadShippingLabelPdf,
@@ -84,6 +88,9 @@ interface AdminDashboardProps {
   storefrontContent?: StorefrontContentState;
   adminEmail: string;
   isBootstrappedAdmin: boolean;
+  unauthorizedDomainHost?: string | null;
+  firebaseProjectId?: string;
+  firebaseDatabaseId?: string;
   onConnectGoogleAdmin?: () => void;
   onAdminLogout?: () => void;
   onBackToStore: () => void;
@@ -104,6 +111,9 @@ export function AdminDashboard({
   storefrontContent = DEFAULT_STOREFRONT_CONTENT,
   adminEmail,
   isBootstrappedAdmin,
+  unauthorizedDomainHost = null,
+  firebaseProjectId = 'gen-lang-client-0985344295',
+  firebaseDatabaseId = '',
   onConnectGoogleAdmin,
   onAdminLogout,
   onBackToStore,
@@ -113,6 +123,10 @@ export function AdminDashboard({
   const [tab, setTab] = useState<AdminTab>('overview');
   const [busy, setBusy] = useState<boolean>(false);
   const [backendApiOnline, setBackendApiOnline] = useState<boolean | null>(null);
+  const [firestoreRulesStaleState, setFirestoreRulesStaleState] = useState<{
+    visible: boolean;
+    legacySavedOnly: boolean;
+  }>({ visible: false, legacySavedOnly: false });
 
   // Filters
   const [productQuery, setProductQuery] = useState('');
@@ -131,6 +145,20 @@ export function AdminDashboard({
   const [adminUsers, setAdminUsers] = useState<PersistedAdmin[]>([]);
   const [trackings, setTrackings] = useState<PersistedTracking[]>([]);
   const [trackingRulesWarning, setTrackingRulesWarning] = useState(false);
+
+  useEffect(() => {
+    const handleStaleRules = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ legacySavedOnly?: boolean }>).detail;
+      setFirestoreRulesStaleState({
+        visible: true,
+        legacySavedOnly: Boolean(detail?.legacySavedOnly),
+      });
+    };
+    window.addEventListener(FIRESTORE_RULES_STALE_EVENT, handleStaleRules);
+    return () => {
+      window.removeEventListener(FIRESTORE_RULES_STALE_EVENT, handleStaleRules);
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -161,8 +189,11 @@ export function AdminDashboard({
     };
   }, [isBootstrappedAdmin, adminEmail]);
 
-  // Product modal state
+  // Product modal & inline quick-price editor state
   const [editingProduct, setEditingProduct] = useState<MarketplaceProduct | null>(null);
+  const [productModalError, setProductModalError] = useState<string | null>(null);
+  const [priceDrafts, setPriceDrafts] = useState<Record<number, { price: string; old: string }>>({});
+  const [savingPriceId, setSavingPriceId] = useState<number | null>(null);
   const [isNewProduct, setIsNewProduct] = useState(false);
   const [pName, setPName] = useState('');
   const [pCat, setPCat] = useState(CATEGORIES[0]);
@@ -412,6 +443,7 @@ export function AdminDashboard({
           specs: [{ label: 'Garantia', value: '6 meses Brasil Tech' }],
         };
     setIsNewProduct(true);
+    setProductModalError(null);
     setEditingProduct(base);
     setPName(base.name);
     setPCat(base.cat);
@@ -451,6 +483,7 @@ export function AdminDashboard({
 
   const openEditProductModal = (p: MarketplaceProduct) => {
     setIsNewProduct(false);
+    setProductModalError(null);
     setEditingProduct(p);
     setPName(p.name);
     setPCat(p.cat);
@@ -489,11 +522,15 @@ export function AdminDashboard({
   const handleSaveProduct = async (e: FormEvent) => {
     e.preventDefault();
     if (!editingProduct) return;
-    const numericPrice = Number(pPrice);
-    if (!pName.trim() || !numericPrice || numericPrice <= 0) {
-      onNotify('Informe nome e preço válido maior que zero.');
+    setProductModalError(null);
+    const numericPrice = parseBrMoneyInput(pPrice, 0);
+    if (!pName.trim() || !numericPrice || numericPrice <= 0 || numericPrice > 1000000) {
+      const msg = 'Informe nome e preço válido maior que zero (ex: 2499 ou 2499,90).';
+      setProductModalError(msg);
+      onNotify(msg);
       return;
     }
+    const parsedOldPrice = Math.min(1000000, Math.max(0, parseBrMoneyInput(pOld, 0)));
 
     const galleryList = pGallery
       .split('\n')
@@ -519,13 +556,13 @@ export function AdminDashboard({
       cat: pCat,
       emoji: pEmoji.trim() || '📦',
       price: numericPrice,
-      old: Number(pOld) || 0,
+      old: parsedOldPrice,
       featured: pFeatured,
       desc: pDesc.trim() || `${pName.trim()} revisado com garantia Brasil Tech.`,
       image: mainImage,
       images: galleryList.length ? galleryList : [mainImage],
-      stock: Math.max(0, Number(pStock) || 0),
-      sold: Math.max(0, Number(pSold) || 0),
+      stock: Math.max(0, Math.round(parseBrMoneyInput(pStock, 0))),
+      sold: Math.max(0, Math.round(parseBrMoneyInput(pSold, 0))),
       warranty: pWarranty.trim() || '6 meses com a Brasil Tech',
       condition: pCondition.trim() || 'Seminovo revisado',
       checkoutUrl: pCheckoutUrl.trim(),
@@ -536,27 +573,68 @@ export function AdminDashboard({
       color: pColor.trim() || undefined,
       batteryHealth: pBatteryHealth.trim() || undefined,
       accessoriesIncluded: pAccessoriesIncluded.trim() || undefined,
-      gamesCount: Math.max(0, Number(pGamesCount) || 0) || undefined,
-      installmentsMax: Math.min(24, Math.max(1, Number(pInstallmentsMax) || 12)),
+      gamesCount: Math.max(0, Math.round(parseBrMoneyInput(pGamesCount, 0))) || undefined,
+      installmentsMax: Math.min(24, Math.max(1, Math.round(parseBrMoneyInput(pInstallmentsMax, 12)))),
       isNewArrival: pIsNewArrival,
       specs: parsedSpecs,
     };
 
-    const costVal = Number(pCost) >= 0 ? Number(pCost) : Math.round(numericPrice * 0.62);
+    const parsedCost = parseBrMoneyInput(pCost, -1);
+    const costVal = parsedCost >= 0 ? parsedCost : Math.round(numericPrice * 0.62);
 
     setBusy(true);
     try {
       await saveProductAdmin(payload, costVal, isNewProduct);
+      setPriceDrafts((prev) => {
+        const next = { ...prev };
+        delete next[payload.id];
+        return next;
+      });
       onNotify(
         isNewProduct
-          ? `Produto "${payload.name}" cadastrado e publicado no site!`
-          : `Produto "${payload.name}" atualizado e publicado no site!`
+          ? `Produto "${payload.name}" cadastrado e publicado por ${money(payload.price)}!`
+          : `Preço e dados de "${payload.name}" atualizados para ${money(payload.price)}!`
       );
       setEditingProduct(null);
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Erro ao salvar produto.');
+      const msg = err instanceof Error ? err.message : 'Erro ao salvar produto.';
+      setProductModalError(msg);
+      onNotify(msg);
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleSaveInlinePrice = async (p: MarketplaceProduct) => {
+    const draft = priceDrafts[p.id];
+    const nextPrice = draft ? parseBrMoneyInput(draft.price, 0) : p.price;
+    const nextOld = draft ? Math.min(1000000, Math.max(0, parseBrMoneyInput(draft.old, 0))) : p.old;
+    if (!nextPrice || nextPrice <= 0 || nextPrice > 1000000) {
+      onNotify('Informe um preço válido maior que zero (ex: 2499,90).');
+      return;
+    }
+    const unitCost = costMap[p.id] ?? Math.round(nextPrice * 0.62);
+    setSavingPriceId(p.id);
+    try {
+      await saveProductAdmin(
+        {
+          ...p,
+          price: nextPrice,
+          old: nextOld,
+        },
+        unitCost,
+        false
+      );
+      setPriceDrafts((prev) => {
+        const next = { ...prev };
+        delete next[p.id];
+        return next;
+      });
+      onNotify(`Preço de "${p.name}" atualizado para ${money(nextPrice)} no site!`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Erro ao salvar novo preço.');
+    } finally {
+      setSavingPriceId(null);
     }
   };
 
@@ -908,9 +986,11 @@ export function AdminDashboard({
 
       setTrackingRulesWarning(false);
       syncSavedTrackingIntoState(saved);
-      const okMsg = saved.active
-        ? `Rastreio ${cleanCode} gerado e salvo ao vivo! NF-e e Etiqueta PDF prontas abaixo.`
-        : `Rastreio ${cleanCode} salvo como oculto.`;
+      const okMsg = saved.legacyRulesSynced
+        ? `Rastreio ${cleanCode} salvo na nuvem! Publique as Regras do Firestore acima para liberar rota em tempo real e NF-e na nuvem.`
+        : saved.active
+          ? `Rastreio ${cleanCode} gerado e salvo ao vivo! NF-e e Etiqueta PDF prontas abaixo.`
+          : `Rastreio ${cleanCode} salvo como oculto.`;
       setTrackingFormFeedback({ type: 'ok', text: okMsg });
       onNotify(okMsg);
     } catch (err) {
@@ -923,8 +1003,8 @@ export function AdminDashboard({
   };
 
   const modalMarginPreview = (() => {
-    const pr = Number(pPrice) || 0;
-    const ct = Number(pCost) || 0;
+    const pr = parseBrMoneyInput(pPrice, 0);
+    const ct = Math.max(0, parseBrMoneyInput(pCost, 0));
     if (pr <= 0) return null;
     const profit = pr - ct;
     const pct = Math.round((profit / pr) * 100);
@@ -988,20 +1068,54 @@ export function AdminDashboard({
       </div>
 
       {backendApiOnline === false && !isBootstrappedAdmin && (
-        <div className="mb-4 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <strong>Hospedagem estática detectada (sem servidor /api ativo aqui):</strong>{' '}
-            Para criar rastreios, editar produtos e sincronizar tudo na nuvem Firebase para todos os clientes, conecte sua conta Google Admin.
+        <div className="mb-4 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <strong>Hospedagem estática detectada (sem servidor /api ativo aqui):</strong>{' '}
+              Para criar rastreios, editar produtos e sincronizar tudo na nuvem Firebase para todos os clientes, conecte sua conta Google Admin.
+            </div>
+            {onConnectGoogleAdmin && (
+              <button
+                type="button"
+                onClick={onConnectGoogleAdmin}
+                className="rounded-lg bg-zinc-950 hover:bg-lime-500 hover:text-zinc-950 text-white px-3.5 py-2 text-xs font-semibold transition-colors"
+              >
+                🔐 Conectar Google Admin (Firebase)
+              </button>
+            )}
           </div>
-          {onConnectGoogleAdmin && (
-            <button
-              type="button"
-              onClick={onConnectGoogleAdmin}
-              className="rounded-lg bg-zinc-950 hover:bg-lime-500 hover:text-zinc-950 text-white px-3.5 py-2 text-xs font-semibold transition-colors"
-            >
-              🔐 Conectar Google Admin (Firebase)
-            </button>
+          {unauthorizedDomainHost && (
+            <FirebaseDomainAuthNotice
+              hostname={unauthorizedDomainHost}
+              projectId={firebaseProjectId}
+              showAdminEmailsHint
+              onRetryGoogleSignIn={onConnectGoogleAdmin}
+              onNotify={onNotify}
+            />
           )}
+        </div>
+      )}
+
+      {backendApiOnline === false && isBootstrappedAdmin && (
+        <div className="mb-4 rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-2.5 text-xs text-emerald-950 flex flex-wrap items-center justify-between gap-2">
+          <span>
+            <strong>☁️ Google Admin Firebase conectado ({adminEmail}):</strong> Criação de rastreios, produtos, banners e configurações sincronizados ao vivo na nuvem.
+          </span>
+        </div>
+      )}
+
+      {firestoreRulesStaleState.visible && (
+        <div className="mb-4">
+          <FirestoreRulesSyncNotice
+            projectId={firebaseProjectId}
+            databaseId={firebaseDatabaseId}
+            connectedEmail={adminEmail}
+            legacySavedOnly={firestoreRulesStaleState.legacySavedOnly}
+            onNotify={onNotify}
+            onDismiss={() =>
+              setFirestoreRulesStaleState((prev) => ({ ...prev, visible: false }))
+            }
+          />
         </div>
       )}
 
@@ -1248,9 +1362,48 @@ export function AdminDashboard({
                       </td>
                       <td>{p.cat}</td>
                       <td>
-                        <b>{money(p.price)}</b>
-                        <br />
-                        <small style={{ color: 'var(--muted)' }}>Custo: {money(unitCost)}</small>
+                        <div className="space-y-1.5 min-w-[165px]">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <b>{money(p.price)}</b>
+                            {p.old > p.price && (
+                              <span className="text-[11px] line-through text-zinc-400">
+                                {money(p.old)}
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1">
+                            <input
+                              type="text"
+                              inputMode="decimal"
+                              aria-label={`Preço de venda ${p.name}`}
+                              placeholder="Novo preço"
+                              value={priceDrafts[p.id]?.price ?? String(p.price)}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setPriceDrafts((prev) => ({
+                                  ...prev,
+                                  [p.id]: {
+                                    price: val,
+                                    old: prev[p.id]?.old ?? String(p.old || 0),
+                                  },
+                                }));
+                              }}
+                              className="w-24 rounded border border-zinc-300 bg-white px-2 py-1 text-xs font-semibold text-zinc-900"
+                            />
+                            <button
+                              type="button"
+                              disabled={savingPriceId === p.id}
+                              onClick={() => handleSaveInlinePrice(p)}
+                              className="admin-mini-btn active-pill"
+                              title="Salvar novo preço imediatamente no site"
+                            >
+                              {savingPriceId === p.id ? '...' : '💾 Salvar'}
+                            </button>
+                          </div>
+                          <small style={{ color: 'var(--muted)', display: 'block' }}>
+                            Custo: {money(unitCost)}
+                          </small>
+                        </div>
                       </td>
                       <td style={{ color: unitProfit >= 0 ? '#138247' : '#c02626', fontWeight: 700 }}>
                         {money(unitProfit)}
@@ -2058,7 +2211,29 @@ export function AdminDashboard({
                   🔐 Conectar Google Admin (Firebase)
                 </button>
               )}
+              {unauthorizedDomainHost && (
+                <FirebaseDomainAuthNotice
+                  hostname={unauthorizedDomainHost}
+                  projectId={firebaseProjectId}
+                  showAdminEmailsHint
+                  onRetryGoogleSignIn={onConnectGoogleAdmin}
+                  onNotify={onNotify}
+                />
+              )}
             </div>
+          )}
+
+          {firestoreRulesStaleState.visible && (
+            <FirestoreRulesSyncNotice
+              projectId={firebaseProjectId}
+              databaseId={firebaseDatabaseId}
+              connectedEmail={adminEmail}
+              legacySavedOnly={firestoreRulesStaleState.legacySavedOnly}
+              onNotify={onNotify}
+              onDismiss={() =>
+                setFirestoreRulesStaleState((prev) => ({ ...prev, visible: false }))
+              }
+            />
           )}
 
           <div className="admin-overview-grid admin-tracking-layout">
@@ -3385,7 +3560,7 @@ export function AdminDashboard({
                 ✕
               </button>
             </div>
-            <form onSubmit={handleSaveProduct} className="admin-prod-form">
+            <form onSubmit={handleSaveProduct} className="admin-prod-form" noValidate>
               <div className="admin-img-preview-row">
                 <img src={pImage} alt="Prévia" referrerPolicy="no-referrer" />
                 <div style={{ flex: 1 }}>
@@ -3417,9 +3592,9 @@ export function AdminDashboard({
                 <label>
                   Preço venda (R$) *
                   <input
-                    type="number"
-                    step="0.01"
-                    min="1"
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="Ex: 2499,90"
                     value={pPrice}
                     onChange={(e) => setPPrice(e.target.value)}
                     required
@@ -3428,9 +3603,9 @@ export function AdminDashboard({
                 <label>
                   Preço antigo (R$)
                   <input
-                    type="number"
-                    step="0.01"
-                    min="0"
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="Ex: 2999,00"
                     value={pOld}
                     onChange={(e) => setPOld(e.target.value)}
                   />
@@ -3438,9 +3613,9 @@ export function AdminDashboard({
                 <label>
                   Custo atacado (R$)
                   <input
-                    type="number"
-                    step="0.01"
-                    min="0"
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="Ex: 1650,00"
                     value={pCost}
                     onChange={(e) => setPCost(e.target.value)}
                   />
@@ -3615,6 +3790,14 @@ export function AdminDashboard({
                   Marcar como Novidade
                 </label>
               </div>
+              {productModalError && (
+                <div
+                  role="alert"
+                  className="rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-xs font-semibold text-red-800"
+                >
+                  {productModalError}
+                </div>
+              )}
               <button type="submit" className="primary" disabled={busy}>
                 {busy ? 'Publicando...' : 'Salvar e Publicar no Site'}
               </button>

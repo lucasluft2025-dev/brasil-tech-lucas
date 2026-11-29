@@ -34,11 +34,13 @@ service cloud.firestore {
 
     // Zero-lookup bootstrapped admin check (safe inside allow list)
     function isBootstrappedAdmin() {
-      return isVerifiedUser() && (
-        request.auth.token.email == 'lucasluft2025@gmail.com'
-        || request.auth.token.email == 'luft446@gmail.com'
-        || request.auth.token.email == 'brasilgames@gmail.com'
-      );
+      return isVerifiedUser()
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() in [
+          'lucasluft2025@gmail.com',
+          'luft446@gmail.com',
+          'brasilgames@gmail.com'
+        ];
     }
 
     // Full admin check for single-doc reads and writes
@@ -80,7 +82,7 @@ service cloud.firestore {
         && data.sold is number && data.sold >= 0 && data.sold <= 10000000
         && data.warranty is string && data.warranty.size() <= 120
         && data.condition is string && data.condition.size() <= 120
-        && data.specs is list && data.specs.size() <= 15
+        && data.specs is list && data.specs.size() <= 15 && (data.specs.size() == 0 || data.specs[0] is map)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -220,7 +222,8 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'storeName', 'cnpj', 'address', 'phone', 'whatsappDigits', 'email',
-          'expressShippingPrice', 'standardShippingPrice', 'pixDiscountPercent', 'updatedAt'
+          'expressShippingPrice', 'standardShippingPrice', 'pixDiscountPercent',
+          'metaPixelId', 'installmentsMax', 'updatedAt'
         ])
         && data.storeName is string && data.storeName.size() >= 1 && data.storeName.size() <= 100
         && data.cnpj is string && data.cnpj.size() >= 5 && data.cnpj.size() <= 40
@@ -231,6 +234,44 @@ service cloud.firestore {
         && data.expressShippingPrice is number && data.expressShippingPrice >= 0 && data.expressShippingPrice <= 5000
         && data.standardShippingPrice is number && data.standardShippingPrice >= 0 && data.standardShippingPrice <= 5000
         && data.pixDiscountPercent is number && data.pixDiscountPercent >= 0 && data.pixDiscountPercent <= 50
+        && (!('metaPixelId' in data) || (data.metaPixelId is string && data.metaPixelId.size() <= 40))
+        && (!('installmentsMax' in data) || (data.installmentsMax is number && data.installmentsMax >= 1 && data.installmentsMax <= 24))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBanner(data) {
+      return data.keys().hasAll(['id', 'slot', 'title', 'targetDivision', 'order', 'active', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'slot', 'badge', 'title', 'subtitle', 'ctaLabel',
+          'targetDivision', 'targetCategory', 'image', 'order', 'active', 'updatedAt'
+        ])
+        && data.id is string && data.id.size() >= 1 && data.id.size() <= 60
+        && data.slot in ['hero', 'secondary']
+        && (!('badge' in data) || (data.badge is string && data.badge.size() <= 80))
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && (!('subtitle' in data) || (data.subtitle is string && data.subtitle.size() <= 320))
+        && (!('ctaLabel' in data) || (data.ctaLabel is string && data.ctaLabel.size() <= 60))
+        && data.targetDivision is string && data.targetDivision.size() <= 60
+        && (!('targetCategory' in data) || (data.targetCategory is string && data.targetCategory.size() <= 60))
+        && (!('image' in data) || (data.image is string && data.image.size() <= 500))
+        && data.order is number && data.order >= 0 && data.order <= 1000
+        && data.active is bool
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCategory(data) {
+      return data.keys().hasAll(['id', 'name', 'slug', 'division', 'order', 'active', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'name', 'slug', 'division', 'description', 'image', 'order', 'active', 'updatedAt'
+        ])
+        && data.id is string && data.id.size() >= 1 && data.id.size() <= 60
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.slug is string && data.slug.size() >= 1 && data.slug.size() <= 80
+        && data.division in ['mobile', 'gamer', 'all']
+        && (!('description' in data) || (data.description is string && data.description.size() <= 200))
+        && (!('image' in data) || (data.image is string && data.image.size() <= 500))
+        && data.order is number && data.order >= 0 && data.order <= 1000
+        && data.active is bool
         && data.updatedAt is timestamp;
     }
 
@@ -241,15 +282,25 @@ service cloud.firestore {
           'createdAtLabel', 'updatedAtLabel', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'code', 'orderCode', 'customerLabel', 'productSummary', 'cityState',
+          'code', 'orderCode', 'customerLabel', 'maskedCpf', 'productSummary', 'cityState',
+          'originCityState', 'destinationCityState', 'currentLocation', 'routeProgress',
+          'invoiceNumber', 'orderTotal', 'weightKg',
           'shippingLabel', 'statusStep', 'statusNote', 'active',
           'createdAtLabel', 'updatedAtLabel', 'createdAt', 'updatedAt'
         ])
         && data.code is string && data.code.size() >= 3 && data.code.size() <= 60 && data.code.matches('^[A-Z0-9_\\-]+$')
         && data.orderCode is string && data.orderCode.size() <= 40
         && data.customerLabel is string && data.customerLabel.size() >= 1 && data.customerLabel.size() <= 80
+        && (!('maskedCpf' in data) || (data.maskedCpf is string && data.maskedCpf.size() <= 30))
         && data.productSummary is string && data.productSummary.size() >= 1 && data.productSummary.size() <= 240
         && data.cityState is string && data.cityState.size() >= 2 && data.cityState.size() <= 120
+        && (!('originCityState' in data) || (data.originCityState is string && data.originCityState.size() <= 120))
+        && (!('destinationCityState' in data) || (data.destinationCityState is string && data.destinationCityState.size() <= 120))
+        && (!('currentLocation' in data) || (data.currentLocation is string && data.currentLocation.size() <= 160))
+        && (!('routeProgress' in data) || (data.routeProgress is number && data.routeProgress >= 0 && data.routeProgress <= 100))
+        && (!('invoiceNumber' in data) || (data.invoiceNumber is string && data.invoiceNumber.size() <= 40))
+        && (!('orderTotal' in data) || (data.orderTotal is number && data.orderTotal >= 0 && data.orderTotal <= 5000000))
+        && (!('weightKg' in data) || (data.weightKg is number && data.weightKg >= 0 && data.weightKg <= 500))
         && data.shippingLabel is string && data.shippingLabel.size() >= 2 && data.shippingLabel.size() <= 120
         && data.statusStep is number && data.statusStep >= 0 && data.statusStep <= 4
         && data.statusNote is string && data.statusNote.size() <= 300
@@ -257,6 +308,21 @@ service cloud.firestore {
         && data.createdAtLabel is string && data.createdAtLabel.size() <= 60
         && data.updatedAtLabel is string && data.updatedAtLabel.size() <= 60
         && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTrackingPrivate(data, trackingId) {
+      return data.keys().hasAll([
+          'code', 'customerCpf', 'customerPhone', 'customerAddress', 'customerCep', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'code', 'customerCpf', 'customerPhone', 'customerAddress', 'customerCep', 'updatedAt'
+        ])
+        && data.code is string && data.code == trackingId && data.code.size() >= 3 && data.code.size() <= 60
+        && data.customerCpf is string && data.customerCpf.size() <= 30
+        && data.customerPhone is string && data.customerPhone.size() <= 30
+        && data.customerAddress is string && data.customerAddress.size() <= 300
+        && data.customerCep is string && data.customerCep.size() <= 20
         && data.updatedAt is timestamp;
     }
 
@@ -311,10 +377,11 @@ service cloud.firestore {
         && (isOwner(userId) || isAdmin())
         && isValidUser(incoming(), userId)
         && incoming().uid == existing().uid
+        && incoming().email == existing().email
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'name', 'email', 'photoUrl', 'cep', 'phone', 'updatedAt'
+          'name', 'photoUrl', 'cep', 'phone', 'updatedAt'
         ]);
       allow delete: if isAdmin() && isValidId(userId);
     }
@@ -359,7 +426,7 @@ service cloud.firestore {
 
     // 6. Promotional Coupons
     match /coupons/{couponId} {
-      allow get: if isValidId(couponId);
+      allow get: if isValidId(couponId) && (resource == null || resource.data.active == true || isAdmin());
       allow list: if resource.data.active == true || isBootstrappedAdmin();
       allow create: if isAdmin()
         && isValidId(couponId)
@@ -461,7 +528,7 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // 11. Exact-Match Public Shipment Trackings (Zero PII, Admin-managed)
+    // 11. Exact-Match Public Shipment Trackings (Zero unmasked PII, Admin-managed)
     match /trackings/{trackingId} {
       allow get: if isValidId(trackingId) && (
         resource == null || existing().active == true || isAdmin()
@@ -481,11 +548,49 @@ service cloud.firestore {
         && incoming().createdAtLabel == existing().createdAtLabel
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'orderCode', 'customerLabel', 'productSummary', 'cityState',
+          'orderCode', 'customerLabel', 'maskedCpf', 'productSummary', 'cityState',
+          'originCityState', 'destinationCityState', 'currentLocation', 'routeProgress',
+          'invoiceNumber', 'orderTotal', 'weightKg',
           'shippingLabel', 'statusStep', 'statusNote', 'active',
           'updatedAtLabel', 'updatedAt'
         ]);
       allow delete: if isAdmin() && isValidId(trackingId);
+
+      // Private PII subcollection for NF-e, shipping label & WhatsApp dispatch (Admin only)
+      match /private/{detailId} {
+        allow get: if isAdmin() && isValidId(trackingId) && isValidId(detailId);
+        allow list: if isBootstrappedAdmin() && isValidId(trackingId);
+        allow create, update: if isAdmin()
+          && isValidId(trackingId)
+          && isValidId(detailId)
+          && detailId == 'details'
+          && isValidTrackingPrivate(incoming(), trackingId)
+          && incoming().updatedAt == request.time
+          && existsAfter(/databases/$(database)/documents/trackings/$(trackingId));
+        allow delete: if isAdmin() && isValidId(trackingId) && isValidId(detailId);
+      }
+    }
+
+    // 12. Promotional Banners (Public Read, Admin Write)
+    match /banners/{bannerId} {
+      allow get: if isValidId(bannerId) && (resource == null || resource.data.active == true || isAdmin());
+      allow list: if resource.data.active == true || isBootstrappedAdmin();
+      allow create, update: if isAdmin()
+        && isValidId(bannerId)
+        && isValidBanner(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(bannerId);
+    }
+
+    // 13. Dynamic Store Categories (Public Read, Admin Write)
+    match /categories/{categoryId} {
+      allow get: if isValidId(categoryId) && (resource == null || resource.data.active == true || isAdmin());
+      allow list: if resource.data.active == true || isBootstrappedAdmin();
+      allow create, update: if isAdmin()
+        && isValidId(categoryId)
+        && isValidCategory(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(categoryId);
     }
   }
 }
