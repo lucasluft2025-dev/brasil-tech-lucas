@@ -340,7 +340,165 @@
         "customerCep": { "type": "string", "maxLength": 20 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["code", "customerCpf", "customerPhone", "customerAddress", "customerCep", "updatedAt"]
+        "required": ["code", "customerCpf", "customerPhone", "customerAddress", "customerCep", "updatedAt"]
+    },
+    "ClientOrder": {
+      "title": "ClientOrder",
+      "description": "Public-safe customer delivery & transparency order card keyed by unguessable publicToken (zero sensitive PII).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "publicToken": { "type": "string", "minLength": 12, "maxLength": 128 },
+        "orderCode": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "productId": { "type": "number" },
+        "productName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "productImage": { "type": "string", "maxLength": 500 },
+        "category": { "type": "string", "maxLength": 60 },
+        "customerLabel": { "type": "string", "maxLength": 80 },
+        "showCustomerName": { "type": "boolean" },
+        "cityState": { "type": "string", "maxLength": 120 },
+        "showCityState": { "type": "boolean" },
+        "publicShowcase": { "type": "boolean" },
+        "trackingActive": { "type": "boolean" },
+        "statusCategory": { "type": "string", "enum": ["pagamento_aprovado", "em_preparacao", "em_separacao", "enviado", "em_transito", "entregue"] },
+        "currentStage": { "type": "number" },
+        "trackingCode": { "type": "string", "maxLength": 60 },
+        "carrierName": { "type": "string", "maxLength": 80 },
+        "officialTrackingUrl": { "type": "string", "maxLength": 500 },
+        "purchasedAt": { "type": "string", "maxLength": 40 },
+        "postedAt": { "type": "string", "maxLength": 40 },
+        "estimatedDelivery": { "type": "string", "maxLength": 40 },
+        "deliveredAt": { "type": "string", "maxLength": 40 },
+        "reviewToken": { "type": "string", "maxLength": 128 },
+        "reviewSubmitted": { "type": "boolean" },
+        "createdAtMs": { "type": "number" },
+        "updatedAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "publicToken", "orderCode", "productName", "statusCategory", "currentStage", "publicShowcase", "trackingActive", "createdAt", "updatedAt"]
+    },
+    "ClientOrderPrivate": {
+      "title": "ClientOrderPrivate",
+      "description": "Strictly admin-isolated buyer PII (full name, CPF, email, phone, full address, order total).",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "customerFullName": { "type": "string", "maxLength": 160 },
+        "customerEmail": { "type": "string", "maxLength": 160 },
+        "customerPhone": { "type": "string", "maxLength": 40 },
+        "customerCpf": { "type": "string", "maxLength": 30 },
+        "fullAddress": { "type": "string", "maxLength": 320 },
+        "cep": { "type": "string", "maxLength": 20 },
+        "orderTotal": { "type": "number" },
+        "internalNotes": { "type": "string", "maxLength": 1000 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orderId", "updatedAt"]
+    },
+    "OrderTrackingEvent": {
+      "title": "OrderTrackingEvent",
+      "description": "Explicitly recorded tracking timeline event (stages 1..13) linked to a ClientOrder.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "orderId": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "publicToken": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "stageNumber": { "type": "number" },
+        "stageLabel": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "eventDate": { "type": "string", "maxLength": 40 },
+        "eventTime": { "type": "string", "maxLength": 20 },
+        "location": { "type": "string", "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 300 },
+        "eventStatus": { "type": "string", "enum": ["completed", "current", "pending"] },
+        "source": { "type": "string", "enum": ["manual", "carrier_webhook"] },
+        "publicVisible": { "type": "boolean" },
+        "createdAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "orderId", "publicToken", "stageNumber", "stageLabel", "eventDate", "eventStatus", "publicVisible", "createdAt", "updatedAt"]
+    },
+    "ClientReview": {
+      "title": "ClientReview",
+      "description": "Verified post-delivery customer feedback submitted with unique order reviewToken and moderated by admin.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "orderId": { "type": "string", "maxLength": 128 },
+        "orderCode": { "type": "string", "maxLength": 40 },
+        "reviewToken": { "type": "string", "maxLength": 128 },
+        "productId": { "type": "number" },
+        "productName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "authorLabel": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "showAuthor": { "type": "boolean" },
+        "cityState": { "type": "string", "maxLength": 120 },
+        "showCityState": { "type": "boolean" },
+        "rating": { "type": "number" },
+        "comment": { "type": "string", "minLength": 2, "maxLength": 1200 },
+        "mediaUrl": { "type": "string", "maxLength": 1000 },
+        "mediaType": { "type": "string", "enum": ["none", "image", "video"] },
+        "thumbnailUrl": { "type": "string", "maxLength": 1000 },
+        "reviewDate": { "type": "string", "maxLength": 40 },
+        "verifiedPurchase": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "published": { "type": "boolean" },
+        "createdAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "productName", "authorLabel", "rating", "comment", "verifiedPurchase", "status", "published", "createdAt", "updatedAt"]
+    },
+    "ClientMedia": {
+      "title": "ClientMedia",
+      "description": "Real customer delivery photos and videos managed by admin.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "orderId": { "type": "string", "maxLength": 128 },
+        "orderCode": { "type": "string", "maxLength": 40 },
+        "productId": { "type": "number" },
+        "productName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "mediaType": { "type": "string", "enum": ["image", "video"] },
+        "mediaUrl": { "type": "string", "minLength": 1, "maxLength": 1200 },
+        "thumbnailUrl": { "type": "string", "maxLength": 1200 },
+        "storagePath": { "type": "string", "maxLength": 300 },
+        "thumbnailStoragePath": { "type": "string", "maxLength": 300 },
+        "caption": { "type": "string", "maxLength": 500 },
+        "customerLabel": { "type": "string", "maxLength": 80 },
+        "cityState": { "type": "string", "maxLength": 120 },
+        "showCityState": { "type": "boolean" },
+        "rating": { "type": "number" },
+        "publishedDate": { "type": "string", "maxLength": 40 },
+        "published": { "type": "boolean" },
+        "createdAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "productName", "category", "mediaType", "mediaUrl", "published", "createdAt", "updatedAt"]
+    },
+    "PublicSettings": {
+      "title": "PublicSettings",
+      "description": "Admin-editable copy, privacy display defaults, and category controls for MEUS CLIENTES.",
+      "type": "object",
+      "properties": {
+        "heroTitle": { "type": "string", "maxLength": 160 },
+        "heroSubtitle": { "type": "string", "maxLength": 320 },
+        "trustMessage": { "type": "string", "maxLength": 240 },
+        "lookupTitle": { "type": "string", "maxLength": 160 },
+        "lookupSubtitle": { "type": "string", "maxLength": 300 },
+        "galleryTitle": { "type": "string", "maxLength": 160 },
+        "gallerySubtitle": { "type": "string", "maxLength": 300 },
+        "reviewsTitle": { "type": "string", "maxLength": 160 },
+        "reviewsSubtitle": { "type": "string", "maxLength": 300 },
+        "defaultShowCityState": { "type": "boolean" },
+        "defaultShowCustomerName": { "type": "boolean" },
+        "defaultShowOrderCode": { "type": "boolean" },
+        "enabledCategories": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["heroTitle", "trustMessage", "updatedAt"]
     }
   },
   "firestore": {
@@ -399,6 +557,30 @@
     "/categories/{categoryId}": {
       "schema": { "$ref": "#/entities/CategoryItem" },
       "description": "Publicly readable store categories managed by administrators."
+    },
+    "/clientOrders/{orderId}": {
+      "schema": { "$ref": "#/entities/ClientOrder" },
+      "description": "Public-safe order cards and unguessable tracking tokens for MEUS CLIENTES (zero PII)."
+    },
+    "/clientOrders/{orderId}/private/{detailId}": {
+      "schema": { "$ref": "#/entities/ClientOrderPrivate" },
+      "description": "Private customer details isolated strictly to administrators."
+    },
+    "/orderTrackingEvents/{eventId}": {
+      "schema": { "$ref": "#/entities/OrderTrackingEvent" },
+      "description": "Real recorded 13-stage tracking timeline events."
+    },
+    "/clientReviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/ClientReview" },
+      "description": "Moderated customer experience reviews for MEUS CLIENTES."
+    },
+    "/clientMedia/{mediaId}": {
+      "schema": { "$ref": "#/entities/ClientMedia" },
+      "description": "Customer delivery photos and videos uploaded by administrators."
+    },
+    "/publicSettings/{settingId}": {
+      "schema": { "$ref": "#/entities/PublicSettings" },
+      "description": "Editable MEUS CLIENTES page texts and privacy toggles."
     }
   }
 }

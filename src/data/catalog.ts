@@ -21,7 +21,7 @@ export const SHIPPING_OPTIONS: ShippingOption[] = [
 export const STORE_INFO = {
   brand: 'Brasil Tech',
   tagline: 'Consoles, celulares e acessórios selecionados',
-  address: 'Av. Getúlio Vargas, 222 – Loja 3, Curitiba – PR',
+  address: 'Atendimento 100% Online · Envio para todo o Brasil',
   whatsappDisplay: '(41) 99662-6482',
   whatsappLink: 'https://wa.me/5541996626482',
   email: 'contato@brasiltechstore.com.br',
@@ -528,12 +528,12 @@ export const CUSTOMER_REVIEWS: CustomerReview[] = [
   {
     id: 'rev-3',
     name: 'Carlos Ribeiro',
-    city: 'Curitiba, PR',
+    city: 'Florianópolis, SC',
     date: '03/04/2026',
     rating: 5,
     product: 'iPhone 11 128GB',
     initials: 'CR',
-    text: 'iPhone 11 chegou antes do prazo aqui em Curitiba. Embalagem impecável, Face ID perfeito e frete grátis de verdade.',
+    text: 'iPhone 11 chegou antes do prazo aqui em Florianópolis. Embalagem impecável, Face ID perfeito e frete grátis de verdade.',
   },
   {
     id: 'rev-4',
@@ -629,19 +629,19 @@ export const SAMPLE_TRACKING_ORDERS: Order[] = [
       },
       {
         title: 'Revisão técnica em 18 pontos concluída',
-        detail: 'Leitor óptico, controles e cabos aprovados na bancada de Curitiba.',
+        detail: 'Leitor óptico, controles e cabos aprovados na bancada técnica da central.',
         timestamp: '15/11 · 16:40',
         completed: true,
       },
       {
         title: 'Embalado e despachado com seguro',
-        detail: 'Postado no Centro Logístico Curitiba – PR com selo de garantia.',
+        detail: 'Postado no Centro de Distribuição – SP com selo de garantia.',
         timestamp: '16/11 · 10:15',
         completed: true,
       },
       {
         title: 'Em trânsito para o destino',
-        detail: 'Objeto encaminhado de Curitiba/PR para Unidade de Distribuição Campinas/SP.',
+        detail: 'Objeto encaminhado do Centro Logístico – SP para Unidade de Distribuição Campinas/SP.',
         timestamp: '17/11 · 07:50',
         completed: true,
       },

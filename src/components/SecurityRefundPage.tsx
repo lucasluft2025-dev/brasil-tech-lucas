@@ -168,7 +168,7 @@ export const SecurityRefundPage: React.FC<SecurityRefundPageProps> = ({
               <dd className="font-semibold text-zinc-900">{storeSettings.cnpj}</dd>
             </div>
             <div>
-              <dt className="text-zinc-400">Endereço Comercial</dt>
+              <dt className="text-zinc-400">Atendimento &amp; Envio</dt>
               <dd className="font-semibold text-zinc-900">{storeSettings.address}</dd>
             </div>
             <div>

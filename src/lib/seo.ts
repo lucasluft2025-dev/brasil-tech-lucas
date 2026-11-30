@@ -59,14 +59,25 @@ function toAbsoluteUrl(urlOrPath: string): string {
   return urlOrPath;
 }
 
-export function applyStorefrontSeo(storeSettings: StoreSettings, pageSubtitle?: string): void {
+export function applyStorefrontSeo(
+  storeSettings: StoreSettings,
+  pageSubtitle?: string,
+  options?: { noIndex?: boolean; description?: string }
+): void {
   if (typeof document === 'undefined') return;
   const title = pageSubtitle
     ? `${pageSubtitle} | ${storeSettings.storeName}`
     : `${storeSettings.storeName} | iPhones, Smartphones Android, PlayStation e Xbox`;
-  const description = `${storeSettings.storeName} (CNPJ ${storeSettings.cnpj}): iPhones selecionados, Smartphones Android, PlayStation, Xbox, jogos e acessórios com garantia real, nota fiscal e devolução em 7 dias.`;
+  const description =
+    options?.description ||
+    `${storeSettings.storeName} (CNPJ ${storeSettings.cnpj}): iPhones selecionados, Smartphones Android, PlayStation, Xbox, jogos e acessórios com garantia real, nota fiscal e devolução em 7 dias.`;
 
   document.title = title;
+  upsertMetaTag(
+    'name',
+    'robots',
+    options?.noIndex ? 'noindex, nofollow' : 'index, follow'
+  );
   upsertMetaTag('name', 'description', description);
   upsertMetaTag('property', 'og:title', title);
   upsertMetaTag('property', 'og:description', description);
@@ -131,6 +142,7 @@ export function applyProductSeo({
     .map(toAbsoluteUrl);
 
   document.title = title;
+  upsertMetaTag('name', 'robots', 'index, follow');
   upsertMetaTag('name', 'description', description);
   upsertMetaTag('property', 'og:title', title);
   upsertMetaTag('property', 'og:description', description);

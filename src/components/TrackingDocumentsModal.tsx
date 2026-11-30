@@ -204,7 +204,7 @@ export const TrackingDocumentsModal: React.FC<TrackingDocumentsModalProps> = ({
                         {storeSettings.storeName.toUpperCase()} COMÉRCIO DE ELETRÔNICOS LTDA
                       </div>
                       <div className="danfe-emitter-sub">
-                        {storeSettings.address} • CEP 80230-010
+                        {storeSettings.address}
                       </div>
                       <div className="danfe-emitter-sub">
                         {originParsed.city} / {originParsed.uf} • Fone: {storeSettings.phone}

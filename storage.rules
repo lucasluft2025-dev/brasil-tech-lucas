@@ -1,0 +1,31 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isAdminUser() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() in [
+          'lucasluft2025@gmail.com',
+          'luft446@gmail.com',
+          'brasilgames@gmail.com'
+        ];
+    }
+
+    match /meus-clientes/{allPaths=**} {
+      allow read: if true;
+      allow write: if isAdminUser()
+        && request.resource != null
+        && request.resource.size <= 50 * 1024 * 1024
+        && (
+          request.resource.contentType.matches('image/.*')
+          || request.resource.contentType.matches('video/.*')
+        );
+      allow delete: if isAdminUser();
+    }
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

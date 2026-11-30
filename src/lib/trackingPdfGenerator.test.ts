@@ -13,7 +13,7 @@ import type { PersistedTracking, StoreSettings } from '../services/firestoreStor
 const SAMPLE_SETTINGS: StoreSettings = {
   storeName: 'Brasil Tech',
   cnpj: '62.250.039/0001-14',
-  address: 'Av. Getúlio Vargas, 22 – Loja 2',
+  address: 'Atendimento 100% Online · Envio para todo o Brasil',
   phone: '(41) 99662-6482',
   whatsappDigits: '5541996626482',
   email: 'brasiltech@gmail.com',
@@ -33,7 +33,7 @@ const SAMPLE_TRACKING: PersistedTracking = {
   customerCep: '01310-100',
   productSummary: '1x iPhone 14 Pro 256GB Roxo Profundo',
   cityState: 'São Paulo - SP',
-  originCityState: 'Curitiba - PR',
+  originCityState: 'Belo Horizonte - MG',
   destinationCityState: 'São Paulo - SP',
   currentLocation: 'Centro de Distribuição Registro - SP',
   routeProgress: 55,

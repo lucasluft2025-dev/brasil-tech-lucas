@@ -141,7 +141,7 @@ export interface StoreSettings {
 export const DEFAULT_STORE_SETTINGS: StoreSettings = {
   storeName: 'Brasil Tech',
   cnpj: '62.250.039/0001-14',
-  address: 'Av. Getúlio Vargas, 22 – Loja 2',
+  address: 'Atendimento 100% Online · Envio para todo o Brasil',
   phone: '(41) 99662-6482',
   whatsappDigits: '5541996626482',
   email: 'brasiltech@gmail.com',
@@ -2264,10 +2264,16 @@ export function subscribeStoreSettings(onData: (settings: StoreSettings) => void
     ).trim();
     const normalizedStoreName =
       rawName.toLowerCase() === 'brasiltech' ? 'Brasil Tech' : rawName;
+    const rawAddress = String(
+      srv?.address ?? firestoreSettings?.address ?? DEFAULT_STORE_SETTINGS.address
+    ).trim();
+    const safeAddress = /curitiba|get[úu]lio|loja\s*2|loja\s*3/i.test(rawAddress) || !rawAddress
+      ? DEFAULT_STORE_SETTINGS.address
+      : rawAddress;
     onData({
       storeName: normalizedStoreName || DEFAULT_STORE_SETTINGS.storeName,
       cnpj: String(srv?.cnpj ?? firestoreSettings?.cnpj ?? DEFAULT_STORE_SETTINGS.cnpj),
-      address: String(srv?.address ?? firestoreSettings?.address ?? DEFAULT_STORE_SETTINGS.address),
+      address: safeAddress,
       phone: String(srv?.phone ?? firestoreSettings?.phone ?? DEFAULT_STORE_SETTINGS.phone),
       whatsappDigits: String(
         srv?.whatsappDigits ??
@@ -2548,7 +2554,7 @@ export function buildTrackingWhatsAppMessage(
   storeName = 'Brasil Tech'
 ): string {
   const stepText = TRACKING_STAGE_LABELS[tracking.statusStep] || 'Pedido em logística';
-  const origin = tracking.originCityState || 'Curitiba - PR';
+  const origin = tracking.originCityState || 'São Paulo - SP';
   const dest = tracking.destinationCityState || tracking.cityState || 'Destino';
   const current = tracking.currentLocation || origin;
   const link =
@@ -2752,7 +2758,7 @@ export function isValidTrackingCodeFormat(code: string): boolean {
 function mapTrackingDoc(id: string, data: Record<string, unknown>): PersistedTracking {
   const statusStep = Math.min(4, Math.max(0, Number(data.statusStep ?? 0)));
   const dest = String(data.destinationCityState || data.cityState || '');
-  const origin = String(data.originCityState || 'Curitiba - PR');
+  const origin = String(data.originCityState || 'São Paulo - SP');
   return {
     code: String(data.code || id).toUpperCase(),
     orderCode: String(data.orderCode || ''),

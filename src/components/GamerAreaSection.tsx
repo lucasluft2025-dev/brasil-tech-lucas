@@ -4,6 +4,7 @@ import {
   MarketplaceProduct,
   deriveProductMeta,
   formatInstallmentText,
+  getProductInstallments,
   money,
 } from '../data/marketplaceCatalog';
 
@@ -256,7 +257,10 @@ export function GamerAreaSection({
                     </div>
                     <div className="text-xs text-lime-800 font-medium tabular-nums mt-0.5 mb-4">
                       À vista no PIX ou{' '}
-                      {formatInstallmentText(product.price, meta.installmentsMax || installmentsMax)}
+                      {formatInstallmentText(
+                        product.price,
+                        getProductInstallments(product, installmentsMax)
+                      )}
                     </div>
 
                     <div className="flex items-center gap-2">

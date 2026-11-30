@@ -763,7 +763,7 @@ export function CheckoutView({
                   <label>
                     <span>Cidade - UF</span>
                     <input
-                      placeholder="Curitiba - PR"
+                      placeholder="São Paulo - SP"
                       value={cityState}
                       onChange={(e) => setCityState(e.target.value)}
                     />
@@ -1359,7 +1359,7 @@ export function OrdersTrackingView({
                 </div>
 
                 <LiveTrackingMap
-                  originCityState={foundTracking.originCityState || 'Curitiba - PR'}
+                  originCityState={foundTracking.originCityState || 'São Paulo - SP'}
                   destinationCityState={
                     foundTracking.destinationCityState || foundTracking.cityState
                   }

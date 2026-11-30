@@ -132,7 +132,7 @@ const BRAZILIAN_CITIES = [
   'Ribeirão Preto - SP',
   'Sorocaba - SP',
   'Santos - SP',
-  'Curitiba - PR',
+  'Osasco - SP',
   'Londrina - PR',
   'Maringá - PR',
   'Cascavel - PR',

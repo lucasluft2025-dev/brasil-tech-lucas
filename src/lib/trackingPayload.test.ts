@@ -17,7 +17,7 @@ test('buildTrackingWriteBundle enforces firestore.rules field sizes, bounds, and
       customerCep: '68000-000',
       productSummary: 'iPhone 15 Pro Max 256GB',
       cityState: 'X',
-      originCityState: 'Curitiba - PR',
+      originCityState: 'Belo Horizonte - MG',
       destinationCityState: 'X',
       currentLocation: 'Santarém - PA',
       routeProgress: Number.NaN,

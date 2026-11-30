@@ -246,15 +246,31 @@ export function deriveProductMeta(p: MarketplaceProduct): Required<
     accessoriesIncluded,
     gamesCount: typeof p.gamesCount === 'number' ? p.gamesCount : 0,
     isNewArrival: Boolean(p.isNewArrival || p.id >= 31 || p.id === 16 || p.id === 17),
-    installmentsMax: p.installmentsMax || 12,
+    installmentsMax: p.installmentsMax || (p.price === 900 ? 2 : 12),
     nfeIncluded: p.nfeIncluded !== false,
   };
 }
 
-export function formatInstallmentText(price: number, maxInstallments = 12): string {
-  const count = Math.max(1, Math.min(12, maxInstallments));
+export function getProductInstallments(
+  product: MarketplaceProduct,
+  fallbackInstallments = 12
+): number {
+  if (typeof product.installmentsMax === 'number' && product.installmentsMax > 0) {
+    return Math.min(24, Math.max(1, Math.round(product.installmentsMax)));
+  }
+  if (product.price === 900) return 2;
+  return Math.min(24, Math.max(1, Math.round(fallbackInstallments || 12)));
+}
+
+export function formatInstallmentText(
+  price: number,
+  maxInstallments = 12,
+  interestFree?: boolean
+): string {
+  const count = Math.max(1, Math.min(24, Math.round(maxInstallments)));
   const value = price / count;
-  return `em até ${count}x de ${money(value)}`;
+  const isInterestFree = interestFree ?? count === 2;
+  return `em até ${count}x de ${money(value)}${isInterestFree ? ' sem juros' : ''}`;
 }
 
 export interface CartEntry {
@@ -648,8 +664,9 @@ export const PRODUCTS: MarketplaceProduct[] = [
     name: 'Xbox Series S',
     cat: 'Xbox',
     emoji: '🎮',
-    price: 800,
+    price: 900,
     old: 0,
+    installmentsMax: 2,
     rating: '4,9',
     reviews: 198,
     featured: false,
@@ -958,8 +975,9 @@ export const PRODUCTS: MarketplaceProduct[] = [
     name: 'iPhone 14 Pro 128GB - Dynamic Island 48MP',
     cat: 'Celular',
     emoji: '📱',
-    price: 2890,
+    price: 1427,
     old: 4190,
+    installmentsMax: 2,
     rating: '5,0',
     reviews: 482,
     featured: true,
@@ -987,8 +1005,9 @@ export const PRODUCTS: MarketplaceProduct[] = [
     name: 'iPhone 13 Pro 128GB - ProMotion 120Hz',
     cat: 'Celular',
     emoji: '📱',
-    price: 2390,
+    price: 900,
     old: 3490,
+    installmentsMax: 2,
     rating: '5,0',
     reviews: 538,
     featured: true,
@@ -1505,7 +1524,7 @@ export const STORE_REVIEWS: StoreReview[] = [
   {
     id: 3,
     author: 'Rafael Oliveira',
-    city: 'Curitiba - PR',
+    city: 'Florianópolis - SC',
     product: 'Xbox Series X 1TB',
     rating: 5,
     date: 'Há 1 semana',

@@ -116,9 +116,9 @@ export function extractCityAndUf(raw: string): { city: string; uf: string } {
   if (parts.length >= 2) {
     const maybeUf = parts[parts.length - 1].toUpperCase().slice(0, 2);
     const city = parts.slice(0, -1).join(' - ').trim();
-    return { city: city || clean, uf: maybeUf || 'PR' };
+    return { city: city || clean, uf: maybeUf || 'SP' };
   }
-  return { city: clean || 'Curitiba', uf: 'PR' };
+  return { city: clean || 'São Paulo', uf: 'SP' };
 }
 
 export function buildProtocolNumber(tracking: PersistedTracking): string {
@@ -152,7 +152,7 @@ export function computeTrackingDocumentMeta(
   const recipientCpf = tracking.customerCpf || tracking.maskedCpf || 'Consumidor Final';
   const recipientPhone = tracking.customerPhone || 'Não informado';
   const recipientCep = tracking.customerCep || '00000-000';
-  const originText = tracking.originCityState || 'Curitiba - PR';
+  const originText = tracking.originCityState || 'São Paulo - SP';
   const destText = tracking.destinationCityState || tracking.cityState || 'São Paulo - SP';
   const recipientAddress = tracking.customerAddress || destText;
   const originParsed = extractCityAndUf(originText);
@@ -318,7 +318,7 @@ export function createDanfePdfDocument(
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(6.2);
   doc.setTextColor(51, 65, 85);
-  doc.text(pdfTextSafe(`${storeSettings.address} - CEP 80230-010`).slice(0, 48), margin + 3, y + 17.8);
+  doc.text(pdfTextSafe(storeSettings.address).slice(0, 48), margin + 3, y + 17.8);
   doc.text(
     pdfTextSafe(`${meta.originParsed.city} / ${meta.originParsed.uf} - Fone: ${storeSettings.phone}`).slice(0, 48),
     margin + 3,

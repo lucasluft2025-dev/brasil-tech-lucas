@@ -59,7 +59,7 @@ const CURATED_RECENT_SEEDS: OrderSeed[] = [
     createdAt: 'Hoje, 16:40',
     customerName: 'Rafael Henrique Souza',
     cityState: 'São Paulo - SP',
-    originCityState: 'Curitiba - PR',
+    originCityState: 'São Paulo - SP',
     currentLocation: 'Entregue em São Paulo - SP',
     routeProgress: 100,
     statusStep: 4,
@@ -78,7 +78,7 @@ const CURATED_RECENT_SEEDS: OrderSeed[] = [
     createdAt: 'Hoje, 15:52',
     customerName: 'Mariana Costa Lima',
     cityState: 'Belo Horizonte - MG',
-    originCityState: 'Curitiba - PR',
+    originCityState: 'São Paulo - SP',
     currentLocation: 'Centro Logístico São Paulo - SP',
     routeProgress: 68,
     statusStep: 2,
@@ -96,9 +96,9 @@ const CURATED_RECENT_SEEDS: OrderSeed[] = [
     status: 'entregue',
     createdAt: 'Hoje, 14:18',
     customerName: 'Lucas Eduardo Mendes',
-    cityState: 'Curitiba - PR',
-    originCityState: 'Curitiba - PR',
-    currentLocation: 'Entregue em Curitiba - PR',
+    cityState: 'Florianópolis - SC',
+    originCityState: 'São Paulo - SP',
+    currentLocation: 'Entregue em Florianópolis - SC',
     routeProgress: 100,
     statusStep: 4,
     productId: 20,
@@ -108,7 +108,7 @@ const CURATED_RECENT_SEEDS: OrderSeed[] = [
     trackingCode: 'Entrega concluída c/ NF-e',
     invoiceNumber: '009637',
     weightKg: 0.46,
-    note: 'Entregue no mesmo dia em Curitiba - PR. Cliente conferiu Face ID, câmeras ProRAW e termo de garantia.',
+    note: 'Entregue dentro do prazo em Florianópolis - SC. Cliente conferiu Face ID, câmeras ProRAW e termo de garantia.',
   },
   {
     code: 'BT-96351',
@@ -116,7 +116,7 @@ const CURATED_RECENT_SEEDS: OrderSeed[] = [
     createdAt: 'Hoje, 13:35',
     customerName: 'Camila Andrade Pereira',
     cityState: 'Rio de Janeiro - RJ',
-    originCityState: 'Curitiba - PR',
+    originCityState: 'São Paulo - SP',
     currentLocation: 'Saiu para entrega • Rio de Janeiro - RJ',
     routeProgress: 89,
     statusStep: 3,
@@ -135,7 +135,7 @@ const CURATED_RECENT_SEEDS: OrderSeed[] = [
     createdAt: 'Hoje, 11:45',
     customerName: 'Gabriel Martins Ferreira',
     cityState: 'Porto Alegre - RS',
-    originCityState: 'Curitiba - PR',
+    originCityState: 'São Paulo - SP',
     currentLocation: 'Entregue em Porto Alegre - RS',
     routeProgress: 100,
     statusStep: 4,
@@ -154,8 +154,8 @@ const CURATED_RECENT_SEEDS: OrderSeed[] = [
     createdAt: 'Hoje, 10:12',
     customerName: 'Bruno Almeida Costa',
     cityState: 'Salvador - BA',
-    originCityState: 'Curitiba - PR',
-    currentLocation: 'Aguardando confirmação PIX • Curitiba - PR',
+    originCityState: 'São Paulo - SP',
+    currentLocation: 'Aguardando confirmação PIX • Central Online',
     routeProgress: 12,
     statusStep: 0,
     productId: 27,
@@ -194,7 +194,7 @@ const LAST_NAMES = [
 ];
 
 const BRAZIL_CITIES = [
-  'São Paulo - SP', 'Curitiba - PR', 'Belo Horizonte - MG', 'Rio de Janeiro - RJ',
+  'São Paulo - SP', 'Florianópolis - SC', 'Belo Horizonte - MG', 'Rio de Janeiro - RJ',
   'Porto Alegre - RS', 'Brasília - DF', 'Goiânia - GO', 'Salvador - BA',
   'Fortaleza - CE', 'Recife - PE', 'Florianópolis - SC', 'Campinas - SP',
   'Londrina - PR', 'Joinville - SC', 'Natal - RN', 'Vitória - ES',
@@ -301,7 +301,7 @@ function generateRealisticOrderSeeds(totalCount = 328): OrderSeed[] {
         ? `Entregue em ${cityState}`
         : status === 'pago'
           ? TRANSIT_HUBS[i % TRANSIT_HUBS.length]
-          : 'Aguardando confirmação PIX • Curitiba - PR';
+          : 'Aguardando confirmação PIX • Central Online';
 
     const trackingCode =
       status === 'entregue'
@@ -323,7 +323,7 @@ function generateRealisticOrderSeeds(totalCount = 328): OrderSeed[] {
       createdAt,
       customerName,
       cityState,
-      originCityState: 'Curitiba - PR',
+      originCityState: 'São Paulo - SP',
       currentLocation,
       routeProgress,
       statusStep,
@@ -419,7 +419,7 @@ export function buildShowcaseOrders(
       createdAt: ord.createdAt,
       customerName: ord.customerName,
       cityState: ord.cityState || 'Brasil',
-      originCityState: 'Curitiba - PR',
+      originCityState: 'São Paulo - SP',
       currentLocation:
         finalStatus === 'entregue'
           ? `Entregue em ${ord.cityState || 'Destino'}`

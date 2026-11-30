@@ -3,6 +3,7 @@ import {
   MarketplaceProduct,
   deriveProductMeta,
   formatInstallmentText,
+  getProductInstallments,
   money,
 } from '../data/marketplaceCatalog';
 import { getProductReviewTotalCount } from '../data/productReviews';
@@ -124,8 +125,12 @@ export function ProductCard({
           <div className="text-base sm:text-xl font-extrabold text-zinc-950 tracking-tight tabular-nums truncate">
             {money(product.price)}
           </div>
-          <div className="text-[10.5px] sm:text-[11px] font-medium text-lime-800 tabular-nums mt-0.5 line-clamp-1">
-            À vista no PIX · {formatInstallmentText(product.price, meta.installmentsMax || installmentsMax)}
+          <div className="text-[10.5px] sm:text-[11px] font-medium text-lime-800 tabular-nums mt-0.5 line-clamp-2 leading-snug">
+            À vista no PIX ·{' '}
+            {formatInstallmentText(
+              product.price,
+              getProductInstallments(product, installmentsMax)
+            )}
           </div>
 
           <div className="flex items-center justify-between text-[10.5px] sm:text-[11px] mt-1.5 mb-2.5 gap-1">

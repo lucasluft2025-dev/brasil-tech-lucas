@@ -95,6 +95,7 @@ interface AdminDashboardProps {
   onAdminLogout?: () => void;
   onBackToStore: () => void;
   onOpenOrdersShowcase?: () => void;
+  onOpenMeusClientesAdmin?: () => void;
   onNotify: (msg: string) => void;
 }
 
@@ -118,6 +119,7 @@ export function AdminDashboard({
   onAdminLogout,
   onBackToStore,
   onOpenOrdersShowcase,
+  onOpenMeusClientesAdmin,
   onNotify,
 }: AdminDashboardProps) {
   const [tab, setTab] = useState<AdminTab>('overview');
@@ -261,9 +263,9 @@ export function AdminDashboard({
   const [tCustomerAddress, setTCustomerAddress] = useState('');
   const [tCepLookupBusy, setTCepLookupBusy] = useState(false);
   const [tProduct, setTProduct] = useState('');
-  const [tOrigin, setTOrigin] = useState('Curitiba - PR');
+  const [tOrigin, setTOrigin] = useState('São Paulo - SP');
   const [tCity, setTCity] = useState('');
-  const [tCurrentLocation, setTCurrentLocation] = useState('Curitiba - PR');
+  const [tCurrentLocation, setTCurrentLocation] = useState('São Paulo - SP');
   const [tRouteProgress, setTRouteProgress] = useState<number>(35);
   const [tInvoiceNumber, setTInvoiceNumber] = useState('');
   const [tOrderTotal, setTOrderTotal] = useState('1899');
@@ -857,9 +859,9 @@ export function AdminDashboard({
     setTCustomerCep(item.customerCep || '');
     setTCustomerAddress(item.customerAddress || '');
     setTProduct(item.productSummary);
-    setTOrigin(item.originCityState || 'Curitiba - PR');
+    setTOrigin(item.originCityState || 'São Paulo - SP');
     setTCity(item.destinationCityState || item.cityState);
-    setTCurrentLocation(item.currentLocation || item.originCityState || 'Curitiba - PR');
+    setTCurrentLocation(item.currentLocation || item.originCityState || 'São Paulo - SP');
     setTRouteProgress(item.routeProgress ?? defaultProgressFromStep(item.statusStep));
     setTInvoiceNumber(item.invoiceNumber || '');
     setTOrderTotal(String(item.orderTotal || 1899));
@@ -879,9 +881,9 @@ export function AdminDashboard({
         statusStep: saved.statusStep,
         statusNote: saved.statusNote,
         shippingLabel: saved.shippingLabel,
-        originCityState: saved.originCityState || 'Curitiba - PR',
+        originCityState: saved.originCityState || 'São Paulo - SP',
         destinationCityState: saved.destinationCityState || saved.cityState,
-        currentLocation: saved.currentLocation || saved.originCityState || 'Curitiba - PR',
+        currentLocation: saved.currentLocation || saved.originCityState || 'São Paulo - SP',
         routeProgress: saved.routeProgress ?? defaultProgressFromStep(saved.statusStep),
         active: saved.active,
       },
@@ -959,9 +961,9 @@ export function AdminDashboard({
         customerCep: tCustomerCep.trim(),
         productSummary: productName,
         cityState: destination,
-        originCityState: tOrigin.trim() || 'Curitiba - PR',
+        originCityState: tOrigin.trim() || 'São Paulo - SP',
         destinationCityState: destination,
-        currentLocation: tCurrentLocation.trim() || tOrigin.trim() || 'Curitiba - PR',
+        currentLocation: tCurrentLocation.trim() || tOrigin.trim() || 'São Paulo - SP',
         routeProgress: tRouteProgress,
         invoiceNumber: ensuredInvoice,
         orderTotal: Math.max(0, parseBrDecimalInput(tOrderTotal, 0)),
@@ -1050,6 +1052,15 @@ export function AdminDashboard({
           >
             🔗 Link Pedidos p/ Clientes
           </button>
+          {onOpenMeusClientesAdmin && (
+            <button
+              type="button"
+              className="pdp-back"
+              onClick={onOpenMeusClientesAdmin}
+            >
+              🛡️ Gerenciar Meus Clientes
+            </button>
+          )}
           <button type="button" className="pdp-back" onClick={handleExportOrdersCsv}>
             📊 Pedidos CSV
           </button>
@@ -2113,9 +2124,9 @@ export function AdminDashboard({
                                 order.items.map((it) => `${it.qty}x ${it.name}`).join(', ') ||
                                 `Pedido ${order.code}`,
                               cityState: order.cityState,
-                              originCityState: 'Curitiba - PR',
+                              originCityState: 'São Paulo - SP',
                               destinationCityState: order.cityState,
-                              currentLocation: 'Curitiba - PR',
+                              currentLocation: 'São Paulo - SP',
                               routeProgress: defaultProgressFromStep(draft.statusStep),
                               invoiceNumber: order.code.replace(/\D/g, '').slice(-6) || '001482',
                               orderTotal: order.total,
@@ -2367,7 +2378,7 @@ export function AdminDashboard({
                   <label>
                     De onde está saindo (Origem)
                     <input
-                      placeholder="Ex: Curitiba - PR"
+                      placeholder="Ex: São Paulo - SP"
                       value={tOrigin}
                       onChange={(e) => setTOrigin(e.target.value)}
                     />
@@ -2425,9 +2436,9 @@ export function AdminDashboard({
                 </div>
 
                 <LiveTrackingMap
-                  originCityState={tOrigin || 'Curitiba - PR'}
+                  originCityState={tOrigin || 'São Paulo - SP'}
                   destinationCityState={tCity || 'São Paulo - SP'}
-                  currentLocation={tCurrentLocation || tOrigin || 'Curitiba - PR'}
+                  currentLocation={tCurrentLocation || tOrigin || 'São Paulo - SP'}
                   routeProgress={tRouteProgress}
                   statusStep={tStep}
                   trackingCode={tCode || 'PRÉVIA'}
@@ -2505,7 +2516,7 @@ export function AdminDashboard({
                 <label>
                   Observação detalhada para o cliente
                   <input
-                    placeholder="Ex: Objeto postado em Curitiba/PR em direção ao destino"
+                    placeholder="Ex: Objeto postado no Centro Logístico em direção ao destino"
                     value={tNote}
                     onChange={(e) => setTNote(e.target.value)}
                   />
@@ -2638,10 +2649,10 @@ export function AdminDashboard({
                       statusStep: item.statusStep,
                       statusNote: item.statusNote,
                       shippingLabel: item.shippingLabel,
-                      originCityState: item.originCityState || 'Curitiba - PR',
+                      originCityState: item.originCityState || 'São Paulo - SP',
                       destinationCityState: item.destinationCityState || item.cityState,
                       currentLocation:
-                        item.currentLocation || item.originCityState || 'Curitiba - PR',
+                        item.currentLocation || item.originCityState || 'São Paulo - SP',
                       routeProgress: item.routeProgress ?? defaultProgressFromStep(item.statusStep),
                       active: item.active,
                     };
@@ -2894,12 +2905,12 @@ export function AdminDashboard({
                                     originCityState:
                                       draft.originCityState.trim() ||
                                       item.originCityState ||
-                                      'Curitiba - PR',
+                                      'São Paulo - SP',
                                     destinationCityState: destCity,
                                     currentLocation:
                                       draft.currentLocation.trim() ||
                                       draft.originCityState.trim() ||
-                                      'Curitiba - PR',
+                                      'São Paulo - SP',
                                     routeProgress: draft.routeProgress,
                                     invoiceNumber: item.invoiceNumber,
                                     orderTotal: item.orderTotal,
@@ -3441,7 +3452,7 @@ export function AdminDashboard({
                 />
               </label>
               <label>
-                Endereço físico
+                Operação / Atendimento Online
                 <input
                   value={settingsDraft.address}
                   onChange={(e) => setSettingsDraft((s) => ({ ...s, address: e.target.value }))}

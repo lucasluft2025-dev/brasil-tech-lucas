@@ -168,7 +168,7 @@ export function buildTrackingWriteBundle(
   const rawStep = Number(payload.statusStep);
   const statusStep = Number.isFinite(rawStep) ? Math.min(4, Math.max(0, Math.round(rawStep))) : 0;
 
-  const originCityState = (payload.originCityState?.trim() || 'Curitiba - PR').slice(0, 120);
+  const originCityState = (payload.originCityState?.trim() || 'São Paulo - SP').slice(0, 120);
   const rawDest = (
     payload.destinationCityState?.trim() ||
     payload.cityState.trim() ||

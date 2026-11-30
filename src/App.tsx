@@ -37,6 +37,9 @@ import { ProductDetailPage } from './components/ProductDetailPage';
 import { CheckoutView, OrdersTrackingView } from './components/MarketplaceCheckout';
 import { AdminDashboard } from './components/AdminDashboard';
 import { PublicOrdersShowcase } from './components/PublicOrdersShowcase';
+import { MeusClientesPage } from './components/MeusClientesPage';
+import { ReviewInvitePage } from './components/ReviewInvitePage';
+import { AdminMeusClientesPanel } from './components/AdminMeusClientesPanel';
 import { FooterTrustSeals } from './components/FooterTrustSeals';
 import { SecurityRefundPage } from './components/SecurityRefundPage';
 import { FirebaseDomainAuthNotice } from './components/FirebaseDomainAuthNotice';
@@ -88,6 +91,13 @@ import {
   syncUserProfile,
   updateUserSavedCep,
 } from './services/firestoreStore';
+import {
+  DEFAULT_MEUS_CLIENTES_SETTINGS,
+} from './lib/meusClientes';
+import {
+  MeusClientesBundleState,
+  subscribeMeusClientes,
+} from './services/meusClientesStore';
 
 type ViewMode =
   | 'home'
@@ -102,6 +112,10 @@ type ViewMode =
   | 'orders'
   | 'showcase'
   | 'security'
+  | 'meus-clientes'
+  | 'meus-clientes-order'
+  | 'review-invite'
+  | 'admin-meus-clientes'
   | 'admin';
 
 const ADMIN_SESSION_STORAGE_KEY = 'bt_admin_session_v2';
@@ -167,6 +181,16 @@ export default function App() {
   const [selectedProductId, setSelectedProductId] = useState<number | null>(null);
   const [showcaseOrderCode, setShowcaseOrderCode] = useState<string | null>(null);
   const [initialTrackingCode, setInitialTrackingCode] = useState<string | undefined>(undefined);
+  const [mcOrderToken, setMcOrderToken] = useState<string | null>(null);
+  const [mcReviewToken, setMcReviewToken] = useState<string | null>(null);
+  const [mcBundle, setMcBundle] = useState<MeusClientesBundleState>({
+    orders: [],
+    events: [],
+    reviews: [],
+    media: [],
+    settings: DEFAULT_MEUS_CLIENTES_SETTINGS,
+    privateDetailsByOrderId: {},
+  });
   const [directCheckoutEntry, setDirectCheckoutEntry] = useState<CartEntry | null>(null);
   const [selectedShipping, setSelectedShipping] = useState<'express' | 'standard'>('standard');
   const [visitorRegion, setVisitorRegion] = useState<VisitorRegion | null>(null);
@@ -281,6 +305,11 @@ export default function App() {
     return () => unsubCoupons();
   }, [isAdmin]);
 
+  // Meus Clientes real-time listener (public or admin)
+  useEffect(() => {
+    return subscribeMeusClientes(isAdmin, setMcBundle);
+  }, [isAdmin]);
+
   // Authenticated Orders & User's Own Reviews listeners
   useEffect(() => {
     if (!currentUser && !isAdmin) return;
@@ -316,11 +345,39 @@ export default function App() {
     };
   }, []);
 
-  // Hash URL sync for Back/Forward navigation
+  // Pathname + Hash URL sync for Back/Forward navigation
   useEffect(() => {
-    const applyHash = () => {
+    const applyRouteFromLocation = () => {
+      const pathname = window.location.pathname.replace(/\/+$/, '') || '/';
       const h = window.location.hash;
-      if (h.startsWith('#/produto/')) {
+
+      if (pathname.startsWith('/meus-clientes/pedido/')) {
+        const tok = decodeURIComponent(pathname.replace('/meus-clientes/pedido/', '').trim());
+        setMcOrderToken(tok || null);
+        setViewMode(tok ? 'meus-clientes-order' : 'meus-clientes');
+      } else if (pathname === '/meus-clientes') {
+        setMcOrderToken(null);
+        setViewMode('meus-clientes');
+      } else if (pathname === '/admin/meus-clientes') {
+        setViewMode('admin-meus-clientes');
+      } else if (pathname.startsWith('/avaliar/')) {
+        const revTok = decodeURIComponent(pathname.replace('/avaliar/', '').trim());
+        setMcReviewToken(revTok || null);
+        setViewMode('review-invite');
+      } else if (h.startsWith('#/meus-clientes/pedido/')) {
+        const tok = decodeURIComponent(h.replace('#/meus-clientes/pedido/', '').trim());
+        setMcOrderToken(tok || null);
+        setViewMode(tok ? 'meus-clientes-order' : 'meus-clientes');
+      } else if (h === '#/meus-clientes') {
+        setMcOrderToken(null);
+        setViewMode('meus-clientes');
+      } else if (h === '#/admin/meus-clientes') {
+        setViewMode('admin-meus-clientes');
+      } else if (h.startsWith('#/avaliar/')) {
+        const revTok = decodeURIComponent(h.replace('#/avaliar/', '').trim());
+        setMcReviewToken(revTok || null);
+        setViewMode('review-invite');
+      } else if (h.startsWith('#/produto/')) {
         const id = Number(h.replace('#/produto/', ''));
         if (id > 0) {
           setSelectedProductId(id);
@@ -381,12 +438,18 @@ export default function App() {
         setSelectedProductId(null);
         setShowcaseOrderCode(null);
         setInitialTrackingCode(undefined);
+        setMcOrderToken(null);
+        setMcReviewToken(null);
       }
       window.scrollTo({ top: 0, behavior: 'auto' });
     };
-    applyHash();
-    window.addEventListener('hashchange', applyHash);
-    return () => window.removeEventListener('hashchange', applyHash);
+    applyRouteFromLocation();
+    window.addEventListener('hashchange', applyRouteFromLocation);
+    window.addEventListener('popstate', applyRouteFromLocation);
+    return () => {
+      window.removeEventListener('hashchange', applyRouteFromLocation);
+      window.removeEventListener('popstate', applyRouteFromLocation);
+    };
   }, []);
 
   // Storefront / Route dynamic SEO & Organization JSON-LD
@@ -407,9 +470,28 @@ export default function App() {
       orders: 'Pedidos e Rastreamento ao Vivo',
       showcase: 'Pedidos Enviados e Entregues',
       security: 'Garantia, Trocas, Entrega e Privacidade',
+      'meus-clientes': 'Meus Clientes — Entregas Reais, Rastreamento e Avaliações',
+      'meus-clientes-order': 'Acompanhamento Detalhado do Pedido',
+      'review-invite': 'Avaliação Verificada de Compra',
+      'admin-meus-clientes': 'Administração Meus Clientes',
       admin: 'Painel Administrativo',
     };
-    applyStorefrontSeo(storeSettings, subtitleMap[viewMode === 'product' ? 'home' : viewMode]);
+
+    const isPrivateNoIndex =
+      viewMode === 'meus-clientes-order' ||
+      viewMode === 'review-invite' ||
+      viewMode === 'admin-meus-clientes' ||
+      viewMode === 'admin' ||
+      viewMode === 'checkout' ||
+      viewMode === 'orders';
+
+    applyStorefrontSeo(storeSettings, subtitleMap[viewMode === 'product' ? 'home' : viewMode], {
+      noIndex: isPrivateNoIndex,
+      description:
+        viewMode === 'meus-clientes'
+          ? 'Central de confiança da Brasil Tech: acompanhe pedidos reais, fotos e vídeos de clientes que já receberam e avaliações verificadas.'
+          : undefined,
+    });
   }, [viewMode, gamerSubPage, storeSettings, selectedProductId, catalogProducts]);
 
   const showToast = (msg: string, durationMs = 2600) => {
@@ -465,7 +547,9 @@ export default function App() {
 
     setLoginOpen(false);
     setAdminPassInput('');
-    navigateView('admin');
+    if (viewMode !== 'admin-meus-clientes') {
+      navigateView('admin');
+    }
     showToast('Painel Administrativo desbloqueado! Alterações são publicadas ao vivo.');
   };
 
@@ -474,9 +558,8 @@ export default function App() {
     clearAdminSessionToken();
     await signOut(auth).catch(() => undefined);
     setLoginOpen(false);
-    if (viewMode === 'admin') {
-      setViewMode('home');
-      window.location.hash = '#/';
+    if (viewMode === 'admin' || viewMode === 'admin-meus-clientes') {
+      goHome();
     }
     showToast('Você saiu da sua conta.');
   };
@@ -498,7 +581,20 @@ export default function App() {
     window.scrollTo(0, 0);
   };
 
+  const pushFriendlyPath = (path: string) => {
+    if (window.location.pathname !== path || window.location.hash) {
+      window.history.pushState({}, '', path);
+    }
+  };
+
+  const resetFriendlyPathToRootIfNeeded = () => {
+    if (window.location.pathname !== '/') {
+      window.history.replaceState({}, '', `/${window.location.hash}`);
+    }
+  };
+
   const openProduct = (id: number) => {
+    resetFriendlyPathToRootIfNeeded();
     setSelectedProductId(id);
     setViewMode('product');
     window.location.hash = `#/produto/${id}`;
@@ -506,8 +602,35 @@ export default function App() {
     scrollTopInstant();
   };
 
+  const openMcOrder = (token: string | null) => {
+    if (!token) {
+      setMcOrderToken(null);
+      setViewMode('meus-clientes');
+      pushFriendlyPath('/meus-clientes');
+      scrollTopInstant();
+      return;
+    }
+    setMcOrderToken(token);
+    setViewMode('meus-clientes-order');
+    pushFriendlyPath(`/meus-clientes/pedido/${encodeURIComponent(token)}`);
+    scrollTopInstant();
+  };
+
   const navigateView = (mode: ViewMode) => {
     setViewMode(mode);
+    if (mode === 'meus-clientes') {
+      setMcOrderToken(null);
+      pushFriendlyPath('/meus-clientes');
+      scrollTopInstant();
+      return;
+    }
+    if (mode === 'admin-meus-clientes') {
+      pushFriendlyPath('/admin/meus-clientes');
+      scrollTopInstant();
+      return;
+    }
+
+    resetFriendlyPathToRootIfNeeded();
     if (mode === 'iphones') window.location.hash = '#/iphones';
     if (mode === 'android') window.location.hash = '#/android';
     if (mode === 'gamer') window.location.hash = '#/gamer';
@@ -547,6 +670,7 @@ export default function App() {
       return;
     }
     if (dest === 'playstation') {
+      resetFriendlyPathToRootIfNeeded();
       setGamerSubPage('PlayStation 5');
       setViewMode('gamer');
       window.location.hash = '#/gamer/ps5';
@@ -554,6 +678,7 @@ export default function App() {
       return;
     }
     if (dest === 'xbox') {
+      resetFriendlyPathToRootIfNeeded();
       setGamerSubPage('Xbox Series S e X');
       setViewMode('gamer');
       window.location.hash = '#/gamer/xbox';
@@ -583,6 +708,10 @@ export default function App() {
     }
     if (dest === 'security') {
       navigateView('security');
+      return;
+    }
+    if (dest === 'meus-clientes') {
+      navigateView('meus-clientes');
       return;
     }
     if (dest === 'admin') {
@@ -678,9 +807,11 @@ export default function App() {
     setViewMode('home');
     setSelectedProductId(null);
     setShowcaseOrderCode(null);
+    setMcOrderToken(null);
+    setMcReviewToken(null);
     setDirectCheckoutEntry(null);
-    if (window.location.hash.startsWith('#/')) {
-      window.location.hash = '#/';
+    if (window.location.pathname !== '/' || window.location.hash) {
+      window.history.pushState({}, '', '/');
     }
     scrollTopInstant();
   };
@@ -835,7 +966,10 @@ export default function App() {
     if (viewMode === 'lancamentos') return 'lancamentos';
     if (viewMode === 'orders') return 'orders';
     if (viewMode === 'security') return 'security';
-    if (viewMode === 'admin') return 'admin';
+    if (viewMode === 'meus-clientes' || viewMode === 'meus-clientes-order' || viewMode === 'review-invite') {
+      return 'meus-clientes';
+    }
+    if (viewMode === 'admin' || viewMode === 'admin-meus-clientes') return 'admin';
     if (viewMode === 'gamer') {
       if (gamerSubPage.startsWith('PlayStation')) return 'playstation';
       if (gamerSubPage.startsWith('Xbox')) return 'xbox';
@@ -867,6 +1001,7 @@ export default function App() {
     viewMode === 'checkout' ||
     viewMode === 'product' ||
     viewMode === 'admin' ||
+    viewMode === 'admin-meus-clientes' ||
     cartOpen ||
     loginOpen ||
     cepModalOpen;
@@ -924,31 +1059,73 @@ export default function App() {
       />
 
       <main className="flex-1 w-full min-w-0">
-        {viewMode === 'admin' ? (
+        {viewMode === 'meus-clientes' || viewMode === 'meus-clientes-order' ? (
+          <MeusClientesPage
+            orders={mcBundle.orders}
+            events={mcBundle.events}
+            reviews={mcBundle.reviews}
+            media={mcBundle.media}
+            settings={mcBundle.settings}
+            selectedOrderToken={viewMode === 'meus-clientes-order' ? mcOrderToken : null}
+            onSelectOrderToken={(tok) => openMcOrder(tok)}
+            onOpenProduct={openProduct}
+            onBackToStore={() => goHome()}
+            onNotify={showToast}
+          />
+        ) : viewMode === 'review-invite' && mcReviewToken ? (
+          <ReviewInvitePage
+            reviewToken={mcReviewToken}
+            onBackToClientsHub={() => navigateView('meus-clientes')}
+            onNotify={showToast}
+          />
+        ) : viewMode === 'admin' || viewMode === 'admin-meus-clientes' ? (
           <div className="max-w-7xl mx-auto px-4 py-6">
             {isAdmin ? (
-              <AdminDashboard
-                products={catalogProducts}
-                costMap={costMap}
-                orders={firestoreOrders}
-                coupons={coupons}
-                questions={persistedQuestions}
-                reviews={persistedReviews}
-                storeSettings={storeSettings}
-                storefrontContent={storefrontContent}
-                adminEmail={
-                  currentUser?.email || (sessionAdminVerified ? PRIMARY_ADMIN_LOGIN_EMAIL : '')
-                }
-                isBootstrappedAdmin={isBootstrappedAdmin}
-                unauthorizedDomainHost={unauthorizedDomainHost}
-                firebaseProjectId={FIREBASE_PROJECT_ID}
-                firebaseDatabaseId={FIREBASE_DATABASE_ID}
-                onConnectGoogleAdmin={handleGoogleSignIn}
-                onAdminLogout={handleSignOut}
-                onBackToStore={() => goHome()}
-                onOpenOrdersShowcase={() => navigateView('showcase')}
-                onNotify={showToast}
-              />
+              viewMode === 'admin-meus-clientes' ? (
+                <AdminMeusClientesPanel
+                  products={catalogProducts}
+                  orders={mcBundle.orders}
+                  events={mcBundle.events}
+                  reviews={mcBundle.reviews}
+                  media={mcBundle.media}
+                  settings={mcBundle.settings}
+                  privateDetailsByOrderId={mcBundle.privateDetailsByOrderId}
+                  adminEmail={
+                    currentUser?.email || (sessionAdminVerified ? PRIMARY_ADMIN_LOGIN_EMAIL : '')
+                  }
+                  firebaseProjectId={FIREBASE_PROJECT_ID}
+                  firebaseDatabaseId={FIREBASE_DATABASE_ID}
+                  onOpenPublicHub={() => navigateView('meus-clientes')}
+                  onOpenOrderPublicPage={(tok) => openMcOrder(tok)}
+                  onOpenMainAdmin={() => navigateView('admin')}
+                  onBackToStore={() => goHome()}
+                  onNotify={showToast}
+                />
+              ) : (
+                <AdminDashboard
+                  products={catalogProducts}
+                  costMap={costMap}
+                  orders={firestoreOrders}
+                  coupons={coupons}
+                  questions={persistedQuestions}
+                  reviews={persistedReviews}
+                  storeSettings={storeSettings}
+                  storefrontContent={storefrontContent}
+                  adminEmail={
+                    currentUser?.email || (sessionAdminVerified ? PRIMARY_ADMIN_LOGIN_EMAIL : '')
+                  }
+                  isBootstrappedAdmin={isBootstrappedAdmin}
+                  unauthorizedDomainHost={unauthorizedDomainHost}
+                  firebaseProjectId={FIREBASE_PROJECT_ID}
+                  firebaseDatabaseId={FIREBASE_DATABASE_ID}
+                  onConnectGoogleAdmin={handleGoogleSignIn}
+                  onAdminLogout={handleSignOut}
+                  onBackToStore={() => goHome()}
+                  onOpenOrdersShowcase={() => navigateView('showcase')}
+                  onOpenMeusClientesAdmin={() => navigateView('admin-meus-clientes')}
+                  onNotify={showToast}
+                />
+              )
             ) : (
               <div className="max-w-md mx-auto bg-white border border-zinc-200 rounded-2xl p-6 sm:p-8 shadow-sm my-8">
                 <div className="flex items-center gap-2 text-lime-800 text-xs font-bold mb-2">
@@ -1366,7 +1543,7 @@ export default function App() {
               <div className="text-xs sm:text-sm min-w-0">
                 <strong className="font-bold text-white">Loja Verificada · Compra 100% Segura</strong>
                 <span className="text-zinc-300 block sm:inline sm:ml-2 text-[11px] sm:text-xs">
-                  Loja física em Curitiba/PR · CNPJ ativo {storeSettings.cnpj} · Devolução em 7 dias (CDC Art. 49)
+                  Atendimento 100% Online · Envio segurado para todo o Brasil · CNPJ ativo {storeSettings.cnpj} · Devolução em 7 dias (CDC Art. 49)
                 </span>
               </div>
             </div>
@@ -1550,6 +1727,15 @@ export default function App() {
                   <li>
                     <button
                       type="button"
+                      onClick={() => navigateView('meus-clientes')}
+                      className="hover:text-lime-800 transition-colors text-left font-semibold text-zinc-900"
+                    >
+                      Meus Clientes — Entregas e Avaliações
+                    </button>
+                  </li>
+                  <li>
+                    <button
+                      type="button"
                       onClick={() => navigateView('showcase')}
                       className="hover:text-lime-800 transition-colors text-left"
                     >
@@ -1593,7 +1779,7 @@ export default function App() {
                   <b>CNPJ:</b> {storeSettings.cnpj}
                 </span>
                 <span className="block">
-                  <b>Endereço:</b> {storeSettings.address}
+                  <b>Operação:</b> {storeSettings.address}
                 </span>
                 <span className="block">
                   <b>SAC / E-mail:</b> {storeSettings.email}

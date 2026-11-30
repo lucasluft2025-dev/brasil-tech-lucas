@@ -1,4 +1,5 @@
 import express from 'express';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,6 +10,21 @@ import {
   isValidAdminSessionToken,
   validateAdminPasswordLogin,
 } from './src/lib/adminSession.ts';
+import {
+  ClientMediaItem,
+  ClientOrderPrivateDetails,
+  ClientOrderPublic,
+  ClientReviewRecord,
+  DEFAULT_MEUS_CLIENTES_SETTINGS,
+  MeusClientesSettings,
+  OrderTrackingEvent,
+  generateOpaquePublicToken,
+  inferStatusCategoryFromStage,
+  matchesOrderLookup,
+  parseCarrierWebhookPayload,
+  sanitizeOrderForPublicView,
+} from './src/lib/meusClientes.ts';
+import { createSeededMeusClientesState } from './src/lib/meusClientesSeed.ts';
 
 interface StoredTracking {
   code: string;
@@ -335,6 +351,19 @@ try {
       orderOverrides: parsed.orderOverrides && typeof parsed.orderOverrides === 'object' ? parsed.orderOverrides : {},
       ordersByCode: parsed.ordersByCode && typeof parsed.ordersByCode === 'object' ? parsed.ordersByCode : {},
     };
+    if (
+      storeDataState.storeSettings &&
+      typeof storeDataState.storeSettings.address === 'string' &&
+      /curitiba|get[úu]lio|loja\s*2|loja\s*3/i.test(storeDataState.storeSettings.address)
+    ) {
+      storeDataState.storeSettings.address =
+        'Atendimento 100% Online · Envio para todo o Brasil';
+      try {
+        fs.writeFileSync(STORE_DATA_FILE, JSON.stringify(storeDataState, null, 2), 'utf8');
+      } catch {
+        // ignore write failure
+      }
+    }
   }
 } catch {
   storeDataState = createEmptyStoreData();
@@ -847,7 +876,7 @@ async function startServer() {
     const nowLabel = new Date().toLocaleString('pt-BR').slice(0, 60);
     const parsedStep = Number(body.statusStep);
     const statusStep = Math.min(4, Math.max(0, Math.round(Number.isFinite(parsedStep) ? parsedStep : 0)));
-    const origin = String(body.originCityState || existing?.originCityState || 'Curitiba - PR')
+    const origin = String(body.originCityState || existing?.originCityState || 'São Paulo - SP')
       .trim()
       .slice(0, 120);
     const parsedProgress = Number(body.routeProgress ?? existing?.routeProgress ?? 15);
@@ -873,9 +902,9 @@ async function startServer() {
       customerCep: String(body.customerCep || existing?.customerCep || '').trim().slice(0, 20),
       productSummary,
       cityState: dest,
-      originCityState: origin || 'Curitiba - PR',
+      originCityState: origin || 'São Paulo - SP',
       destinationCityState: dest,
-      currentLocation: String(body.currentLocation || existing?.currentLocation || origin || 'Curitiba - PR')
+      currentLocation: String(body.currentLocation || existing?.currentLocation || origin || 'São Paulo - SP')
         .trim()
         .slice(0, 160),
       routeProgress,
@@ -1242,6 +1271,541 @@ async function startServer() {
       }
     }
     res.status(200).json({ received: true });
+  });
+
+  // --- MEUS CLIENTES Persistent Data & Media Uploads & Carrier Webhook ---
+  interface MeusClientesFileState {
+    seeded?: boolean;
+    orders: Record<string, ClientOrderPublic>;
+    privateDetails: Record<string, ClientOrderPrivateDetails>;
+    events: Record<string, OrderTrackingEvent>;
+    reviews: Record<string, ClientReviewRecord>;
+    media: Record<string, ClientMediaItem>;
+    settings: MeusClientesSettings | null;
+  }
+
+  const createEmptyMcState = (): MeusClientesFileState => ({
+    seeded: false,
+    orders: {},
+    privateDetails: {},
+    events: {},
+    reviews: {},
+    media: {},
+    settings: null,
+  });
+
+  const MC_DATA_FILE = resolveWritableDataFile(
+    'meus_clientes.json',
+    'brasiltech-meus-clientes.json',
+    JSON.stringify(createSeededMeusClientesState(), null, 2)
+  );
+
+  let mcState: MeusClientesFileState = createEmptyMcState();
+  try {
+    const raw = fs.readFileSync(MC_DATA_FILE, 'utf8');
+    const parsed = JSON.parse(raw) as Partial<MeusClientesFileState>;
+    if (parsed && typeof parsed === 'object') {
+      mcState = {
+        seeded: Boolean(parsed.seeded),
+        orders: parsed.orders && typeof parsed.orders === 'object' ? parsed.orders : {},
+        privateDetails:
+          parsed.privateDetails && typeof parsed.privateDetails === 'object'
+            ? parsed.privateDetails
+            : {},
+        events: parsed.events && typeof parsed.events === 'object' ? parsed.events : {},
+        reviews: parsed.reviews && typeof parsed.reviews === 'object' ? parsed.reviews : {},
+        media: parsed.media && typeof parsed.media === 'object' ? parsed.media : {},
+        settings: parsed.settings && typeof parsed.settings === 'object' ? parsed.settings : null,
+      };
+    }
+  } catch {
+    mcState = createEmptyMcState();
+  }
+
+  const persistMcState = () => {
+    mcState.seeded = true;
+    try {
+      fs.writeFileSync(MC_DATA_FILE, JSON.stringify(mcState, null, 2), 'utf8');
+    } catch {
+      // keep in-memory state
+    }
+  };
+
+  if (
+    !mcState.seeded &&
+    Object.keys(mcState.orders).length === 0 &&
+    Object.keys(mcState.media).length === 0 &&
+    Object.keys(mcState.reviews).length === 0
+  ) {
+    mcState = createSeededMeusClientesState();
+    persistMcState();
+  }
+
+  const resolveUploadDir = (): string => {
+    const localDir = path.join(__dirname, '.data', 'mc_uploads');
+    const tmpDir = path.join('/tmp', 'brasiltech-mc-uploads');
+    try {
+      if (!fs.existsSync(localDir)) fs.mkdirSync(localDir, { recursive: true });
+      fs.accessSync(localDir, fs.constants.W_OK);
+      return localDir;
+    } catch {
+      try {
+        if (!fs.existsSync(tmpDir)) fs.mkdirSync(tmpDir, { recursive: true });
+      } catch {
+        // ignore
+      }
+      return tmpDir;
+    }
+  };
+
+  const MC_UPLOAD_DIR = resolveUploadDir();
+
+  app.get('/api/meus-clientes/uploads/:filename', (req, res) => {
+    const safeName = path.basename(String(req.params.filename || '')).replace(/[^a-zA-Z0-9._-]/g, '');
+    if (!safeName) {
+      res.status(404).end();
+      return;
+    }
+    const targetPath = path.join(MC_UPLOAD_DIR, safeName);
+    if (!fs.existsSync(targetPath)) {
+      res.status(404).end();
+      return;
+    }
+    res.setHeader('Cache-Control', 'public, max-age=31536000');
+    res.sendFile(targetPath);
+  });
+
+  app.post(
+    '/api/meus-clientes/upload',
+    express.raw({ type: '*/*', limit: '52mb' }),
+    async (req, res) => {
+      if (!(await isAuthorizedAdminRequest(req))) {
+        res.status(401).json({ error: 'Acesso administrativo necessário.' });
+        return;
+      }
+      const rawName = String(req.header('x-upload-filename') || `media_${Date.now()}.webp`);
+      const extMatch = path.basename(rawName).match(/\.([a-z0-9]+)$/i);
+      const ext = extMatch ? extMatch[1].toLowerCase() : 'bin';
+      if (!['jpg', 'jpeg', 'png', 'webp', 'avif', 'mp4', 'webm', 'mov', 'ogv'].includes(ext)) {
+        res.status(400).json({ error: 'Extensão de mídia não permitida.' });
+        return;
+      }
+      const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.from([]);
+      if (buf.length === 0) {
+        res.status(400).json({ error: 'Arquivo vazio.' });
+        return;
+      }
+      const cleanBase = path
+        .basename(rawName, `.${ext}`)
+        .replace(/[^a-zA-Z0-9_-]/g, '')
+        .slice(0, 64);
+      const finalName = `${cleanBase || 'mc'}_${Date.now()}.${ext}`;
+      const targetPath = path.join(MC_UPLOAD_DIR, finalName);
+      fs.writeFileSync(targetPath, buf);
+      res.json({
+        ok: true,
+        url: `/api/meus-clientes/uploads/${finalName}`,
+        storagePath: `local/${finalName}`,
+      });
+    }
+  );
+
+  // Public MEUS CLIENTES read-only endpoint (strictly zero PII)
+  app.get('/api/meus-clientes/public', (_req, res) => {
+    const settings = mcState.settings || DEFAULT_MEUS_CLIENTES_SETTINGS;
+    const publicOrders: Record<string, ClientOrderPublic> = {};
+    Object.values(mcState.orders).forEach((ord) => {
+      if (ord && ord.publicShowcase !== false) {
+        publicOrders[ord.id] = sanitizeOrderForPublicView(
+          ord as ClientOrderPublic & Record<string, unknown>,
+          settings
+        );
+      }
+    });
+
+    const publicEvents: Record<string, OrderTrackingEvent> = {};
+    Object.values(mcState.events).forEach((ev) => {
+      if (ev && ev.publicVisible !== false) {
+        publicEvents[ev.id] = ev;
+      }
+    });
+
+    const publicReviews: Record<string, ClientReviewRecord> = {};
+    Object.values(mcState.reviews).forEach((rev) => {
+      if (rev && rev.status === 'approved' && rev.published) {
+        publicReviews[rev.id] = { ...rev, reviewToken: '' };
+      }
+    });
+
+    const publicMedia: Record<string, ClientMediaItem> = {};
+    Object.values(mcState.media).forEach((med) => {
+      if (med && med.published) {
+        publicMedia[med.id] = med;
+      }
+    });
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      orders: publicOrders,
+      events: publicEvents,
+      reviews: publicReviews,
+      media: publicMedia,
+      settings,
+    });
+  });
+
+  // Public exact lookup by trackingCode, orderCode, or publicToken
+  app.get('/api/meus-clientes/lookup', (req, res) => {
+    const q = String(req.query.q || '').trim();
+    if (!q) {
+      res.status(400).json({ found: false });
+      return;
+    }
+    const settings = mcState.settings || DEFAULT_MEUS_CLIENTES_SETTINGS;
+    const matched = Object.values(mcState.orders).find(
+      (ord) => ord && (ord.trackingActive || ord.publicShowcase) && matchesOrderLookup(ord, q)
+    );
+    if (!matched) {
+      res.json({ found: false });
+      return;
+    }
+    const events = Object.values(mcState.events).filter(
+      (ev) => ev && ev.orderId === matched.id && ev.publicVisible !== false
+    );
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      found: true,
+      order: sanitizeOrderForPublicView(
+        matched as ClientOrderPublic & Record<string, unknown>,
+        settings
+      ),
+      events,
+    });
+  });
+
+  // Public post-delivery review invite context & submission (per-order secret reviewToken)
+  app.get('/api/meus-clientes/review-invite/:reviewToken', (req, res) => {
+    const token = String(req.params.reviewToken || '').trim();
+    const matched = Object.values(mcState.orders).find((o) => o && o.reviewToken === token);
+    if (!matched) {
+      res.status(404).json({ found: false });
+      return;
+    }
+    const alreadySubmitted = Boolean(matched.reviewSubmitted || mcState.reviews[token]);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      found: true,
+      invite: {
+        orderId: matched.id,
+        orderCode: matched.orderCode,
+        productId: matched.productId,
+        productName: matched.productName,
+        productImage: matched.productImage,
+        customerLabel: matched.customerLabel,
+        cityState: matched.showCityState ? matched.cityState : '',
+        alreadySubmitted,
+      },
+    });
+  });
+
+  app.post('/api/meus-clientes/reviews/submit', (req, res) => {
+    const body = (req.body || {}) as Partial<ClientReviewRecord>;
+    const token = String(body.reviewToken || body.id || '').trim();
+    const matchedOrder = Object.values(mcState.orders).find(
+      (o) => o && o.reviewToken && o.reviewToken === token
+    );
+    if (!matchedOrder) {
+      res.status(403).json({ error: 'Link de avaliação inválido ou expirado.' });
+      return;
+    }
+    if (mcState.reviews[token]) {
+      res.status(409).json({ error: 'Este pedido já enviou uma avaliação.' });
+      return;
+    }
+    const comment = String(body.comment || '').trim().slice(0, 1200);
+    if (comment.length < 2) {
+      res.status(400).json({ error: 'Escreva um comentário sobre sua experiência.' });
+      return;
+    }
+    const record: ClientReviewRecord = {
+      id: token,
+      orderId: matchedOrder.id,
+      orderCode: matchedOrder.orderCode,
+      reviewToken: token,
+      productId: matchedOrder.productId,
+      productName: matchedOrder.productName,
+      authorLabel: String(body.authorLabel || 'Cliente Verificado').trim().slice(0, 80),
+      showAuthor: body.showAuthor !== false,
+      cityState: body.showCityState !== false ? String(body.cityState || '').trim().slice(0, 120) : '',
+      showCityState: body.showCityState !== false,
+      rating: Math.min(5, Math.max(1, Math.round(Number(body.rating || 5)))),
+      comment,
+      mediaUrl: '',
+      mediaType: 'none',
+      thumbnailUrl: '',
+      reviewDate: new Date().toLocaleDateString('pt-BR'),
+      verifiedPurchase: true,
+      status: 'pending',
+      published: false,
+      createdAtMs: Date.now(),
+    };
+    mcState.reviews[token] = record;
+    mcState.orders[matchedOrder.id] = { ...matchedOrder, reviewSubmitted: true };
+    persistMcState();
+    broadcastStoreEvent('meus-clientes', token);
+    res.json({ ok: true, review: record });
+  });
+
+  // Admin: full MEUS CLIENTES state
+  app.get('/api/admin/meus-clientes', async (req, res) => {
+    if (!(await isAuthorizedAdminRequest(req))) {
+      res.status(401).json({ error: 'Acesso administrativo necessário.' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      orders: mcState.orders,
+      privateDetails: mcState.privateDetails,
+      events: mcState.events,
+      reviews: mcState.reviews,
+      media: mcState.media,
+      settings: mcState.settings || DEFAULT_MEUS_CLIENTES_SETTINGS,
+    });
+  });
+
+  app.post('/api/admin/meus-clientes/orders', async (req, res) => {
+    if (!(await isAuthorizedAdminRequest(req))) {
+      res.status(401).json({ error: 'Acesso administrativo necessário.' });
+      return;
+    }
+    const body = (req.body || {}) as {
+      order?: ClientOrderPublic;
+      privateDetails?: ClientOrderPrivateDetails;
+    };
+    if (!body.order || !body.order.id) {
+      res.status(400).json({ error: 'Dados do pedido inválidos.' });
+      return;
+    }
+    mcState.orders[body.order.id] = body.order;
+    if (body.privateDetails) {
+      mcState.privateDetails[body.order.id] = body.privateDetails;
+    }
+    persistMcState();
+    broadcastStoreEvent('meus-clientes', body.order.id);
+    res.json({ ok: true, order: body.order });
+  });
+
+  app.delete('/api/admin/meus-clientes/orders/:orderId', async (req, res) => {
+    if (!(await isAuthorizedAdminRequest(req))) {
+      res.status(401).json({ error: 'Acesso administrativo necessário.' });
+      return;
+    }
+    const orderId = String(req.params.orderId || '').trim();
+    delete mcState.orders[orderId];
+    delete mcState.privateDetails[orderId];
+    Object.keys(mcState.events).forEach((evId) => {
+      if (mcState.events[evId]?.orderId === orderId) {
+        delete mcState.events[evId];
+      }
+    });
+    persistMcState();
+    broadcastStoreEvent('meus-clientes', orderId);
+    res.json({ ok: true });
+  });
+
+  app.post('/api/admin/meus-clientes/events', async (req, res) => {
+    if (!(await isAuthorizedAdminRequest(req))) {
+      res.status(401).json({ error: 'Acesso administrativo necessário.' });
+      return;
+    }
+    const body = (req.body || {}) as {
+      event?: OrderTrackingEvent;
+      orderStageSync?: {
+        orderId: string;
+        currentStage: number;
+        statusCategory: ClientOrderPublic['statusCategory'];
+        deliveredAt: string;
+        postedAt: string;
+      };
+    };
+    if (!body.event || !body.event.id || !body.event.orderId) {
+      res.status(400).json({ error: 'Evento inválido.' });
+      return;
+    }
+    mcState.events[body.event.id] = body.event;
+    if (body.orderStageSync && mcState.orders[body.orderStageSync.orderId]) {
+      const existing = mcState.orders[body.orderStageSync.orderId];
+      mcState.orders[body.orderStageSync.orderId] = {
+        ...existing,
+        currentStage: body.orderStageSync.currentStage,
+        statusCategory: body.orderStageSync.statusCategory,
+        deliveredAt: body.orderStageSync.deliveredAt,
+        postedAt: body.orderStageSync.postedAt,
+        updatedAtMs: Date.now(),
+        updatedAt: new Date().toISOString(),
+      };
+    }
+    persistMcState();
+    broadcastStoreEvent('meus-clientes', body.event.orderId);
+    res.json({ ok: true, event: body.event });
+  });
+
+  app.delete('/api/admin/meus-clientes/events/:eventId', async (req, res) => {
+    if (!(await isAuthorizedAdminRequest(req))) {
+      res.status(401).json({ error: 'Acesso administrativo necessário.' });
+      return;
+    }
+    const eventId = String(req.params.eventId || '').trim();
+    delete mcState.events[eventId];
+    persistMcState();
+    broadcastStoreEvent('meus-clientes', eventId);
+    res.json({ ok: true });
+  });
+
+  app.post('/api/admin/meus-clientes/media', async (req, res) => {
+    if (!(await isAuthorizedAdminRequest(req))) {
+      res.status(401).json({ error: 'Acesso administrativo necessário.' });
+      return;
+    }
+    const body = (req.body || {}) as { media?: ClientMediaItem };
+    if (!body.media || !body.media.id || !body.media.mediaUrl) {
+      res.status(400).json({ error: 'Mídia inválida.' });
+      return;
+    }
+    mcState.media[body.media.id] = body.media;
+    persistMcState();
+    broadcastStoreEvent('meus-clientes', body.media.id);
+    res.json({ ok: true, media: body.media });
+  });
+
+  app.delete('/api/admin/meus-clientes/media/:mediaId', async (req, res) => {
+    if (!(await isAuthorizedAdminRequest(req))) {
+      res.status(401).json({ error: 'Acesso administrativo necessário.' });
+      return;
+    }
+    const mediaId = String(req.params.mediaId || '').trim();
+    delete mcState.media[mediaId];
+    persistMcState();
+    broadcastStoreEvent('meus-clientes', mediaId);
+    res.json({ ok: true });
+  });
+
+  app.post('/api/admin/meus-clientes/reviews', async (req, res) => {
+    if (!(await isAuthorizedAdminRequest(req))) {
+      res.status(401).json({ error: 'Acesso administrativo necessário.' });
+      return;
+    }
+    const body = (req.body || {}) as { review?: ClientReviewRecord };
+    if (!body.review || !body.review.id) {
+      res.status(400).json({ error: 'Avaliação inválida.' });
+      return;
+    }
+    mcState.reviews[body.review.id] = body.review;
+    persistMcState();
+    broadcastStoreEvent('meus-clientes', body.review.id);
+    res.json({ ok: true, review: body.review });
+  });
+
+  app.delete('/api/admin/meus-clientes/reviews/:reviewId', async (req, res) => {
+    if (!(await isAuthorizedAdminRequest(req))) {
+      res.status(401).json({ error: 'Acesso administrativo necessário.' });
+      return;
+    }
+    const reviewId = String(req.params.reviewId || '').trim();
+    delete mcState.reviews[reviewId];
+    persistMcState();
+    broadcastStoreEvent('meus-clientes', reviewId);
+    res.json({ ok: true });
+  });
+
+  app.post('/api/admin/meus-clientes/settings', async (req, res) => {
+    if (!(await isAuthorizedAdminRequest(req))) {
+      res.status(401).json({ error: 'Acesso administrativo necessário.' });
+      return;
+    }
+    const body = (req.body || {}) as { settings?: MeusClientesSettings };
+    if (!body.settings) {
+      res.status(400).json({ error: 'Configurações inválidas.' });
+      return;
+    }
+    mcState.settings = body.settings;
+    persistMcState();
+    broadcastStoreEvent('meus-clientes');
+    res.json({ ok: true, settings: body.settings });
+  });
+
+  // Real Carrier / Correios Webhook endpoint (requires CARRIER_WEBHOOK_SECRET, zero fake simulations)
+  app.post('/api/webhooks/carrier', (req, res) => {
+    const configuredSecret = process.env.CARRIER_WEBHOOK_SECRET?.trim();
+    if (!configuredSecret) {
+      res.status(503).json({
+        configured: false,
+        error: 'Webhook de transportadora ainda não configurado (CARRIER_WEBHOOK_SECRET).',
+      });
+      return;
+    }
+
+    const authHeader = req.header('authorization') || '';
+    const bearerSecret = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const headerSecret = req.header('x-webhook-secret')?.trim() || bearerSecret;
+    const expectedBuf = Buffer.from(configuredSecret);
+    const providedBuf = Buffer.from(headerSecret);
+
+    if (
+      expectedBuf.length === 0 ||
+      expectedBuf.length !== providedBuf.length ||
+      !crypto.timingSafeEqual(expectedBuf, providedBuf)
+    ) {
+      res.status(401).json({ error: 'Assinatura/segredo do webhook inválido.' });
+      return;
+    }
+
+    const parsed = parseCarrierWebhookPayload((req.body || {}) as Record<string, unknown>);
+    if (!parsed) {
+      res.status(400).json({ error: 'Payload de rastreamento inválido.' });
+      return;
+    }
+
+    const matchedOrder = Object.values(mcState.orders).find(
+      (o) => o && o.trackingCode.toUpperCase() === parsed.trackingCode
+    );
+    if (!matchedOrder) {
+      res.status(404).json({ error: 'Pedido não encontrado para o código informado.' });
+      return;
+    }
+
+    const evId = generateOpaquePublicToken('wh');
+    const event: OrderTrackingEvent = {
+      id: evId,
+      orderId: matchedOrder.id,
+      publicToken: matchedOrder.publicToken,
+      stageNumber: parsed.stageNumber,
+      stageLabel: parsed.stageLabel,
+      eventDate: parsed.eventDate,
+      eventTime: parsed.eventTime,
+      location: parsed.location,
+      description: parsed.description,
+      eventStatus: parsed.stageNumber === 13 ? 'completed' : 'current',
+      source: 'carrier_webhook',
+      publicVisible: true,
+      sortOrder: parsed.stageNumber,
+      createdAtMs: Date.now(),
+    };
+
+    mcState.events[evId] = event;
+    mcState.orders[matchedOrder.id] = {
+      ...matchedOrder,
+      currentStage: Math.max(matchedOrder.currentStage, parsed.stageNumber),
+      statusCategory: inferStatusCategoryFromStage(parsed.stageNumber),
+      carrierName: parsed.carrierName || matchedOrder.carrierName,
+      officialTrackingUrl: parsed.officialTrackingUrl || matchedOrder.officialTrackingUrl,
+      deliveredAt: parsed.stageNumber === 13 ? parsed.eventDate : matchedOrder.deliveredAt,
+      updatedAtMs: Date.now(),
+      updatedAt: new Date().toISOString(),
+    };
+    persistMcState();
+    broadcastStoreEvent('meus-clientes', matchedOrder.id);
+    res.json({ ok: true, eventId: evId, orderId: matchedOrder.id });
   });
 
   const isProd = process.env.NODE_ENV === 'production';

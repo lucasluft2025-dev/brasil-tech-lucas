@@ -4,6 +4,7 @@ import {
   MarketplaceProduct,
   deriveProductMeta,
   formatInstallmentText,
+  getProductInstallments,
   money,
 } from '../data/marketplaceCatalog';
 
@@ -338,7 +339,10 @@ export function IphoneAreaSection({
                     </div>
                     <div className="text-xs text-zinc-600 tabular-nums mt-0.5 mb-4">
                       Parcelamento:{' '}
-                      {formatInstallmentText(product.price, meta.installmentsMax || installmentsMax)}
+                      {formatInstallmentText(
+                        product.price,
+                        getProductInstallments(product, installmentsMax)
+                      )}
                     </div>
 
                     <div className="flex items-center gap-2">

@@ -87,9 +87,11 @@ select {
 button {
   cursor: pointer;
 }
-a {
-  color: inherit;
-  text-decoration: none;
+@layer base {
+  a {
+    color: inherit;
+    text-decoration: none;
+  }
 }
 .container {
   width: min(1240px, calc(100% - 32px));

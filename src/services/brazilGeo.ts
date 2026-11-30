@@ -5,7 +5,6 @@ export interface GeoCoord {
 }
 
 const CITY_COORDS: Record<string, { lat: number; lng: number }> = {
-  'curitiba': { lat: -25.4284, lng: -49.2733 },
   'londrina': { lat: -23.3103, lng: -51.1628 },
   'maringa': { lat: -23.4209, lng: -51.9331 },
   'foz do iguacu': { lat: -25.5163, lng: -54.5854 },
@@ -104,7 +103,7 @@ function extractUf(raw: string): string {
   return m ? m[1] : '';
 }
 
-export function resolveBrazilLocationSync(rawLocation?: string, fallbackLabel = 'Curitiba - PR'): GeoCoord {
+export function resolveBrazilLocationSync(rawLocation?: string, fallbackLabel = 'São Paulo - SP'): GeoCoord {
   const clean = (rawLocation || '').trim() || fallbackLabel;
   const cityKey = normalizeCityKey(clean);
   if (CITY_COORDS[cityKey]) {
@@ -114,7 +113,7 @@ export function resolveBrazilLocationSync(rawLocation?: string, fallbackLabel = 
   if (uf && UF_COORDS[uf]) {
     return { ...UF_COORDS[uf], label: clean };
   }
-  return { ...CITY_COORDS['curitiba'], label: clean };
+  return { ...CITY_COORDS['sao paulo'], label: clean };
 }
 
 export async function geocodeBrazilCityAsync(rawLocation: string): Promise<GeoCoord | null> {

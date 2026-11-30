@@ -28,6 +28,7 @@ export type NavDestination =
   | 'lancamentos'
   | 'orders'
   | 'security'
+  | 'meus-clientes'
   | 'admin';
 
 interface StoreHeaderProps {
@@ -61,6 +62,7 @@ const TOP_CATEGORIES: Array<{ label: string; dest: NavDestination }> = [
   { label: 'Acessórios', dest: 'acessorios' },
   { label: 'Ofertas', dest: 'ofertas' },
   { label: 'Lançamentos', dest: 'lancamentos' },
+  { label: 'Meus Clientes', dest: 'meus-clientes' },
 ];
 
 export function StoreHeader({
@@ -99,10 +101,11 @@ export function StoreHeader({
       .slice(0, 5);
   }, [products, searchInput]);
 
-  const regionText =
+  const resolvedVisitorCity =
     visitorRegion && (visitorRegion.city || visitorRegion.uf)
       ? [visitorRegion.city, visitorRegion.uf].filter(Boolean).join(' - ')
-      : 'Curitiba e Região';
+      : '';
+  const regionText = resolvedVisitorCity || 'todo o Brasil';
 
   const whatsappUrl = `https://wa.me/${storeSettings.whatsappDigits}?text=${encodeURIComponent(
     `Olá equipe ${storeSettings.storeName}! Gostaria de atendimento sobre um produto.`
@@ -141,7 +144,14 @@ export function StoreHeader({
             <Lock size={12} className="text-lime-400 shrink-0" />
             <span className="truncate">
               Compra Segura SSL · PIX imediato e envio para{' '}
-              <strong className="text-white font-semibold">{regionText}</strong> e todo Brasil
+              {resolvedVisitorCity ? (
+                <>
+                  <strong className="text-white font-semibold">{resolvedVisitorCity}</strong> e todo
+                  Brasil
+                </>
+              ) : (
+                <strong className="text-white font-semibold">todo o Brasil</strong>
+              )}
             </span>
           </div>
 
@@ -421,12 +431,13 @@ export function StoreHeader({
           {/* Barra de Categorias Desktop */}
           <nav
             aria-label="Categorias principais"
-            className="hidden md:flex items-center justify-between gap-4 border-t border-zinc-100 h-11 text-[13px] font-medium text-zinc-600 overflow-x-auto no-scrollbar"
+            className="hidden md:flex items-center justify-between gap-3 border-t border-zinc-100 h-11 text-[12.5px] font-medium text-zinc-600 overflow-x-auto no-scrollbar"
           >
-            <div className="flex items-center gap-4 lg:gap-5">
+            <div className="flex items-center gap-3 lg:gap-4">
               {TOP_CATEGORIES.map((item) => {
                 const isActive = activeNav === item.dest;
                 const isOfertas = item.dest === 'ofertas';
+                const isMeusClientes = item.dest === 'meus-clientes';
                 return (
                   <button
                     key={item.dest}
@@ -435,7 +446,7 @@ export function StoreHeader({
                     className={`whitespace-nowrap shrink-0 py-2.5 border-b-2 transition-colors ${
                       isActive
                         ? 'border-lime-500 text-zinc-950 font-bold'
-                        : isOfertas
+                        : isOfertas || isMeusClientes
                           ? 'border-transparent text-lime-800 font-bold hover:text-zinc-950'
                           : 'border-transparent hover:text-zinc-950'
                     }`}

@@ -43,7 +43,6 @@ const BRAZIL_HUBS: Array<{ label: string; lat: number; lng: number }> = [
   { label: 'BELO HORIZONTE', lat: -19.91, lng: -43.93 },
   { label: 'RIO', lat: -22.9, lng: -43.17 },
   { label: 'SÃO PAULO', lat: -23.55, lng: -46.63 },
-  { label: 'CURITIBA', lat: -25.43, lng: -49.27 },
   { label: 'PORTO ALEGRE', lat: -30.03, lng: -51.21 },
 ];
 
@@ -64,7 +63,7 @@ export const LiveTrackingMap: React.FC<LiveTrackingMapProps> = ({
   const safeProgress = Math.min(100, Math.max(0, Number(routeProgress) || 0));
 
   const [originCoord, setOriginCoord] = useState<GeoCoord>(() =>
-    resolveBrazilLocationSync(originCityState, 'Curitiba - PR')
+    resolveBrazilLocationSync(originCityState, 'São Paulo - SP')
   );
   const [destCoord, setDestCoord] = useState<GeoCoord>(() =>
     resolveBrazilLocationSync(destinationCityState, 'São Paulo - SP')
@@ -75,7 +74,7 @@ export const LiveTrackingMap: React.FC<LiveTrackingMapProps> = ({
 
   useEffect(() => {
     let active = true;
-    const syncFallback = resolveBrazilLocationSync(originCityState, 'Curitiba - PR');
+    const syncFallback = resolveBrazilLocationSync(originCityState, 'São Paulo - SP');
     setOriginCoord(syncFallback);
     geocodeBrazilCityAsync(originCityState).then((geo) => {
       if (active && geo) setOriginCoord(geo);
@@ -181,7 +180,7 @@ export const LiveTrackingMap: React.FC<LiveTrackingMapProps> = ({
     'Em trânsito';
 
   const carrierCheckpoints = useMemo(() => {
-    const origin = originCityState || 'Curitiba - PR';
+    const origin = originCityState || 'São Paulo - SP';
     const dest = destinationCityState || 'Destino';
     const curr = activeLocationText;
     const tsUpdate = updatedAtLabel || createdAtLabel || 'Atualizado recentemente';
@@ -248,7 +247,7 @@ export const LiveTrackingMap: React.FC<LiveTrackingMapProps> = ({
           )}
         </div>
         <div className="live-map-route-summary">
-          <strong>{originCityState || 'Curitiba - PR'}</strong>
+          <strong>{originCityState || 'São Paulo - SP'}</strong>
           <span className="live-route-arrow">➔</span>
           <strong>{destinationCityState || 'Destino'}</strong>
         </div>

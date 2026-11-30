@@ -1,6 +1,7 @@
 import { initializeApp } from 'firebase/app';
 import { GoogleAuthProvider, getAuth } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import { getStorage } from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 import {
@@ -30,6 +31,7 @@ googleAuthProvider.setCustomParameters({ prompt: 'select_account' });
 
 // Always bind explicitly to the provisioned named Firestore database
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const storage = getStorage(app);
 
 export enum OperationType {
   CREATE = 'create',

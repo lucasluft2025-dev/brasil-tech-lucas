@@ -879,8 +879,8 @@ export function HomeShowcase({
                 Quer fotos reais, vídeo de funcionamento ou ajuda para fechar sua compra?
               </h2>
               <p className="text-xs sm:text-sm text-zinc-600 leading-relaxed">
-                Atendimento direto pelo WhatsApp {storeSettings.phone} ou em nossa unidade na{' '}
-                {storeSettings.address}. CNPJ {storeSettings.cnpj}.
+                Atendimento direto pelo WhatsApp {storeSettings.phone} — {storeSettings.address}.
+                CNPJ {storeSettings.cnpj}.
               </p>
             </div>
 
