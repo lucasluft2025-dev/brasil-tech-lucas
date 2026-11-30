@@ -12,7 +12,6 @@ import {
 import {
   CostMap,
   DEFAULT_STOREFRONT_CONTENT,
-  FIRESTORE_RULES_STALE_EVENT,
   PersistedAdmin,
   PersistedCoupon,
   PersistedNewsletter,
@@ -43,7 +42,6 @@ import {
   isValidTrackingCodeFormat,
   moderateReviewAdmin,
   normalizeWhatsAppDigits,
-  probeBackendApiAvailable,
   removeAdminUser,
   sanitizeTrackingCodeForAdmin,
   saveCouponAdmin,
@@ -59,8 +57,6 @@ import {
 } from '../services/firestoreStore';
 import { LiveTrackingMap } from './LiveTrackingMap';
 import { TrackingDocumentsModal } from './TrackingDocumentsModal';
-import { FirebaseDomainAuthNotice } from './FirebaseDomainAuthNotice';
-import { FirestoreRulesSyncNotice } from './FirestoreRulesSyncNotice';
 import { parseBrMoneyInput } from '../lib/priceParsing';
 import {
   downloadDanfePdf,
@@ -87,11 +83,6 @@ interface AdminDashboardProps {
   storeSettings: StoreSettings;
   storefrontContent?: StorefrontContentState;
   adminEmail: string;
-  isBootstrappedAdmin: boolean;
-  unauthorizedDomainHost?: string | null;
-  firebaseProjectId?: string;
-  firebaseDatabaseId?: string;
-  onConnectGoogleAdmin?: () => void;
   onAdminLogout?: () => void;
   onBackToStore: () => void;
   onOpenOrdersShowcase?: () => void;
@@ -111,11 +102,6 @@ export function AdminDashboard({
   storeSettings,
   storefrontContent = DEFAULT_STOREFRONT_CONTENT,
   adminEmail,
-  isBootstrappedAdmin,
-  unauthorizedDomainHost = null,
-  firebaseProjectId = 'gen-lang-client-0985344295',
-  firebaseDatabaseId = '',
-  onConnectGoogleAdmin,
   onAdminLogout,
   onBackToStore,
   onOpenOrdersShowcase,
@@ -124,11 +110,6 @@ export function AdminDashboard({
 }: AdminDashboardProps) {
   const [tab, setTab] = useState<AdminTab>('overview');
   const [busy, setBusy] = useState<boolean>(false);
-  const [backendApiOnline, setBackendApiOnline] = useState<boolean | null>(null);
-  const [firestoreRulesStaleState, setFirestoreRulesStaleState] = useState<{
-    visible: boolean;
-    legacySavedOnly: boolean;
-  }>({ visible: false, legacySavedOnly: false });
 
   // Filters
   const [productQuery, setProductQuery] = useState('');
@@ -146,40 +127,9 @@ export function AdminDashboard({
   const [newsletterList, setNewsletterList] = useState<PersistedNewsletter[]>([]);
   const [adminUsers, setAdminUsers] = useState<PersistedAdmin[]>([]);
   const [trackings, setTrackings] = useState<PersistedTracking[]>([]);
-  const [trackingRulesWarning, setTrackingRulesWarning] = useState(false);
 
   useEffect(() => {
-    const handleStaleRules = (ev: Event) => {
-      const detail = (ev as CustomEvent<{ legacySavedOnly?: boolean }>).detail;
-      setFirestoreRulesStaleState({
-        visible: true,
-        legacySavedOnly: Boolean(detail?.legacySavedOnly),
-      });
-    };
-    window.addEventListener(FIRESTORE_RULES_STALE_EVENT, handleStaleRules);
-    return () => {
-      window.removeEventListener(FIRESTORE_RULES_STALE_EVENT, handleStaleRules);
-    };
-  }, []);
-
-  useEffect(() => {
-    let active = true;
-    probeBackendApiAvailable().then((ok) => {
-      if (active) setBackendApiOnline(ok);
-    });
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    const unsubTrackings = subscribeTrackingsAdmin(
-      (items) => {
-        setTrackingRulesWarning(false);
-        setTrackings(items);
-      },
-      () => setTrackingRulesWarning(true)
-    );
+    const unsubTrackings = subscribeTrackingsAdmin((items) => setTrackings(items));
     const unsubUsers = subscribeUsersAdmin(setCustomers);
     const unsubNews = subscribeNewsletterAdmin(setNewsletterList);
     const unsubAdmins = subscribeAdminsAdmin(setAdminUsers);
@@ -189,7 +139,7 @@ export function AdminDashboard({
       unsubNews();
       unsubAdmins();
     };
-  }, [isBootstrappedAdmin, adminEmail]);
+  }, [adminEmail]);
 
   // Product modal & inline quick-price editor state
   const [editingProduct, setEditingProduct] = useState<MarketplaceProduct | null>(null);
@@ -986,13 +936,10 @@ export function AdminDashboard({
         }).catch(() => undefined);
       }
 
-      setTrackingRulesWarning(false);
       syncSavedTrackingIntoState(saved);
-      const okMsg = saved.legacyRulesSynced
-        ? `Rastreio ${cleanCode} salvo na nuvem! Publique as Regras do Firestore acima para liberar rota em tempo real e NF-e na nuvem.`
-        : saved.active
-          ? `Rastreio ${cleanCode} gerado e salvo ao vivo! NF-e e Etiqueta PDF prontas abaixo.`
-          : `Rastreio ${cleanCode} salvo como oculto.`;
+      const okMsg = saved.active
+        ? `Rastreio ${cleanCode} gerado e salvo ao vivo! NF-e e Etiqueta PDF prontas abaixo.`
+        : `Rastreio ${cleanCode} salvo como oculto.`;
       setTrackingFormFeedback({ type: 'ok', text: okMsg });
       onNotify(okMsg);
     } catch (err) {
@@ -1077,58 +1024,6 @@ export function AdminDashboard({
           </button>
         </div>
       </div>
-
-      {backendApiOnline === false && !isBootstrappedAdmin && (
-        <div className="mb-4 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950 space-y-2">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <strong>Hospedagem estática detectada (sem servidor /api ativo aqui):</strong>{' '}
-              Para criar rastreios, editar produtos e sincronizar tudo na nuvem Firebase para todos os clientes, conecte sua conta Google Admin.
-            </div>
-            {onConnectGoogleAdmin && (
-              <button
-                type="button"
-                onClick={onConnectGoogleAdmin}
-                className="rounded-lg bg-zinc-950 hover:bg-lime-500 hover:text-zinc-950 text-white px-3.5 py-2 text-xs font-semibold transition-colors"
-              >
-                🔐 Conectar Google Admin (Firebase)
-              </button>
-            )}
-          </div>
-          {unauthorizedDomainHost && (
-            <FirebaseDomainAuthNotice
-              hostname={unauthorizedDomainHost}
-              projectId={firebaseProjectId}
-              showAdminEmailsHint
-              onRetryGoogleSignIn={onConnectGoogleAdmin}
-              onNotify={onNotify}
-            />
-          )}
-        </div>
-      )}
-
-      {backendApiOnline === false && isBootstrappedAdmin && (
-        <div className="mb-4 rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-2.5 text-xs text-emerald-950 flex flex-wrap items-center justify-between gap-2">
-          <span>
-            <strong>☁️ Google Admin Firebase conectado ({adminEmail}):</strong> Criação de rastreios, produtos, banners e configurações sincronizados ao vivo na nuvem.
-          </span>
-        </div>
-      )}
-
-      {firestoreRulesStaleState.visible && (
-        <div className="mb-4">
-          <FirestoreRulesSyncNotice
-            projectId={firebaseProjectId}
-            databaseId={firebaseDatabaseId}
-            connectedEmail={adminEmail}
-            legacySavedOnly={firestoreRulesStaleState.legacySavedOnly}
-            onNotify={onNotify}
-            onDismiss={() =>
-              setFirestoreRulesStaleState((prev) => ({ ...prev, visible: false }))
-            }
-          />
-        </div>
-      )}
 
       <div className="admin-tabs">
         <button
@@ -2205,48 +2100,6 @@ export function AdminDashboard({
 
       {tab === 'trackings' && (
         <div className="admin-panel" style={{ display: 'grid', gap: 14 }}>
-          {trackingRulesWarning && !isBootstrappedAdmin && backendApiOnline !== true && (
-            <div className="tracking-not-found-box">
-              <strong>Atenção: conecte sua nuvem ou faça login novamente</strong>
-              <p>
-                {backendApiOnline === false
-                  ? 'Este domínio está em hospedagem estática (Netlify) sem servidor Node (/api). Conecte sua conta Google Admin abaixo para salvar e liberar rastreios no Firebase para seus clientes.'
-                  : 'Não foi possível carregar os rastreios do servidor. Conecte sua conta Google Admin ou saia e entre novamente no Painel Admin.'}
-              </p>
-              {onConnectGoogleAdmin && (
-                <button
-                  type="button"
-                  onClick={onConnectGoogleAdmin}
-                  className="mt-2 rounded-lg bg-zinc-950 hover:bg-lime-500 hover:text-zinc-950 text-white px-3.5 py-2 text-xs font-semibold transition-colors"
-                >
-                  🔐 Conectar Google Admin (Firebase)
-                </button>
-              )}
-              {unauthorizedDomainHost && (
-                <FirebaseDomainAuthNotice
-                  hostname={unauthorizedDomainHost}
-                  projectId={firebaseProjectId}
-                  showAdminEmailsHint
-                  onRetryGoogleSignIn={onConnectGoogleAdmin}
-                  onNotify={onNotify}
-                />
-              )}
-            </div>
-          )}
-
-          {firestoreRulesStaleState.visible && (
-            <FirestoreRulesSyncNotice
-              projectId={firebaseProjectId}
-              databaseId={firebaseDatabaseId}
-              connectedEmail={adminEmail}
-              legacySavedOnly={firestoreRulesStaleState.legacySavedOnly}
-              onNotify={onNotify}
-              onDismiss={() =>
-                setFirestoreRulesStaleState((prev) => ({ ...prev, visible: false }))
-              }
-            />
-          )}
-
           <div className="admin-overview-grid admin-tracking-layout">
             <div className="checkout-card">
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
@@ -2923,7 +2776,6 @@ export function AdminDashboard({
                                     statusNote: draft.statusNote,
                                     active: draft.active,
                                   });
-                                  setTrackingRulesWarning(false);
                                   syncSavedTrackingIntoState(saved);
                                   onNotify(
                                     draft.active

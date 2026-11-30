@@ -75,14 +75,14 @@ service cloud.firestore {
         && data.rating is string && data.rating.size() >= 1 && data.rating.size() <= 16
         && data.reviews is number && data.reviews >= 0 && data.reviews <= 10000000
         && data.featured is bool
-        && data.desc is string && data.desc.size() <= 2000
-        && data.image is string && data.image.size() <= 500
-        && data.images is list && data.images.size() >= 1 && data.images.size() <= 10 && data.images[0] is string
+        && data.desc is string && data.desc.size() <= 4000
+        && data.image is string && data.image.size() <= 2000
+        && data.images is list && data.images.size() >= 1 && data.images.size() <= 15 && data.images[0] is string
         && data.stock is number && data.stock >= 0 && data.stock <= 1000000
         && data.sold is number && data.sold >= 0 && data.sold <= 10000000
         && data.warranty is string && data.warranty.size() <= 120
         && data.condition is string && data.condition.size() <= 120
-        && data.specs is list && data.specs.size() <= 15 && (data.specs.size() == 0 || data.specs[0] is map)
+        && data.specs is list && data.specs.size() <= 20 && (data.specs.size() == 0 || data.specs[0] is map)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -160,8 +160,8 @@ service cloud.firestore {
         && data.keys().hasOnly(['code', 'type', 'value', 'label', 'active', 'createdAt', 'updatedAt'])
         && data.code is string && data.code.size() >= 2 && data.code.size() <= 32
         && data.type in ['percent', 'fixed']
-        && data.value is number && data.value > 0 && data.value <= 100000
-        && data.label is string && data.label.size() >= 2 && data.label.size() <= 80
+        && data.value is number && data.value >= 0 && data.value <= 100000
+        && data.label is string && data.label.size() >= 1 && data.label.size() <= 80
         && data.active is bool
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -226,14 +226,14 @@ service cloud.firestore {
           'metaPixelId', 'installmentsMax', 'updatedAt'
         ])
         && data.storeName is string && data.storeName.size() >= 1 && data.storeName.size() <= 100
-        && data.cnpj is string && data.cnpj.size() >= 5 && data.cnpj.size() <= 40
-        && data.address is string && data.address.size() >= 3 && data.address.size() <= 200
-        && data.phone is string && data.phone.size() >= 5 && data.phone.size() <= 30
-        && data.whatsappDigits is string && data.whatsappDigits.size() >= 8 && data.whatsappDigits.size() <= 20
-        && data.email is string && data.email.size() >= 5 && data.email.size() <= 160
+        && data.cnpj is string && data.cnpj.size() >= 1 && data.cnpj.size() <= 40
+        && data.address is string && data.address.size() >= 1 && data.address.size() <= 200
+        && data.phone is string && data.phone.size() >= 1 && data.phone.size() <= 30
+        && data.whatsappDigits is string && data.whatsappDigits.size() >= 1 && data.whatsappDigits.size() <= 20
+        && data.email is string && data.email.size() >= 1 && data.email.size() <= 160
         && data.expressShippingPrice is number && data.expressShippingPrice >= 0 && data.expressShippingPrice <= 5000
         && data.standardShippingPrice is number && data.standardShippingPrice >= 0 && data.standardShippingPrice <= 5000
-        && data.pixDiscountPercent is number && data.pixDiscountPercent >= 0 && data.pixDiscountPercent <= 50
+        && data.pixDiscountPercent is number && data.pixDiscountPercent >= 0 && data.pixDiscountPercent <= 90
         && (!('metaPixelId' in data) || (data.metaPixelId is string && data.metaPixelId.size() <= 40))
         && (!('installmentsMax' in data) || (data.installmentsMax is number && data.installmentsMax >= 1 && data.installmentsMax <= 24))
         && data.updatedAt is timestamp;
@@ -253,7 +253,7 @@ service cloud.firestore {
         && (!('ctaLabel' in data) || (data.ctaLabel is string && data.ctaLabel.size() <= 60))
         && data.targetDivision is string && data.targetDivision.size() <= 60
         && (!('targetCategory' in data) || (data.targetCategory is string && data.targetCategory.size() <= 60))
-        && (!('image' in data) || (data.image is string && data.image.size() <= 500))
+        && (!('image' in data) || (data.image is string && data.image.size() <= 2000))
         && data.order is number && data.order >= 0 && data.order <= 1000
         && data.active is bool
         && data.updatedAt is timestamp;
@@ -269,7 +269,7 @@ service cloud.firestore {
         && data.slug is string && data.slug.size() >= 1 && data.slug.size() <= 80
         && data.division in ['mobile', 'gamer', 'all']
         && (!('description' in data) || (data.description is string && data.description.size() <= 200))
-        && (!('image' in data) || (data.image is string && data.image.size() <= 500))
+        && (!('image' in data) || (data.image is string && data.image.size() <= 2000))
         && data.order is number && data.order >= 0 && data.order <= 1000
         && data.active is bool
         && data.updatedAt is timestamp;
@@ -288,12 +288,12 @@ service cloud.firestore {
           'shippingLabel', 'statusStep', 'statusNote', 'active',
           'createdAtLabel', 'updatedAtLabel', 'createdAt', 'updatedAt'
         ])
-        && data.code is string && data.code.size() >= 3 && data.code.size() <= 60 && data.code.matches('^[A-Z0-9_\\-]+$')
+        && data.code is string && data.code.size() >= 2 && data.code.size() <= 60 && data.code.matches('^[A-Z0-9_\\-]+$')
         && data.orderCode is string && data.orderCode.size() <= 40
         && data.customerLabel is string && data.customerLabel.size() >= 1 && data.customerLabel.size() <= 80
         && (!('maskedCpf' in data) || (data.maskedCpf is string && data.maskedCpf.size() <= 30))
         && data.productSummary is string && data.productSummary.size() >= 1 && data.productSummary.size() <= 240
-        && data.cityState is string && data.cityState.size() >= 2 && data.cityState.size() <= 120
+        && data.cityState is string && data.cityState.size() >= 1 && data.cityState.size() <= 120
         && (!('originCityState' in data) || (data.originCityState is string && data.originCityState.size() <= 120))
         && (!('destinationCityState' in data) || (data.destinationCityState is string && data.destinationCityState.size() <= 120))
         && (!('currentLocation' in data) || (data.currentLocation is string && data.currentLocation.size() <= 160))
@@ -301,8 +301,8 @@ service cloud.firestore {
         && (!('invoiceNumber' in data) || (data.invoiceNumber is string && data.invoiceNumber.size() <= 40))
         && (!('orderTotal' in data) || (data.orderTotal is number && data.orderTotal >= 0 && data.orderTotal <= 5000000))
         && (!('weightKg' in data) || (data.weightKg is number && data.weightKg >= 0 && data.weightKg <= 500))
-        && data.shippingLabel is string && data.shippingLabel.size() >= 2 && data.shippingLabel.size() <= 120
-        && data.statusStep is number && data.statusStep >= 0 && data.statusStep <= 4
+        && data.shippingLabel is string && data.shippingLabel.size() >= 1 && data.shippingLabel.size() <= 120
+        && data.statusStep is number && data.statusStep >= 0 && data.statusStep <= 13
         && data.statusNote is string && data.statusNote.size() <= 300
         && data.active is bool
         && data.createdAtLabel is string && data.createdAtLabel.size() <= 60
@@ -318,7 +318,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'code', 'customerCpf', 'customerPhone', 'customerAddress', 'customerCep', 'updatedAt'
         ])
-        && data.code is string && data.code == trackingId && data.code.size() >= 3 && data.code.size() <= 60
+        && data.code is string && data.code == trackingId && data.code.size() >= 2 && data.code.size() <= 60
         && data.customerCpf is string && data.customerCpf.size() <= 30
         && data.customerPhone is string && data.customerPhone.size() <= 30
         && data.customerAddress is string && data.customerAddress.size() <= 300
@@ -341,13 +341,8 @@ service cloud.firestore {
         && isValidId(productId)
         && isValidProduct(incoming())
         && incoming().id == existing().id
-        && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'name', 'cat', 'emoji', 'price', 'old', 'rating', 'reviews',
-          'featured', 'desc', 'image', 'images', 'stock', 'sold',
-          'warranty', 'condition', 'specs', 'updatedAt'
-        ]);
+        && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
+        && incoming().updatedAt == request.time;
       allow delete: if isAdmin() && isValidId(productId);
     }
 
@@ -362,7 +357,7 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(productId);
     }
 
-    // 3. Customer Profiles (PII Isolated)
+    // 3. Customer Profiles (PII Isolated; Admin Tier 1 / Owner Tier 2)
     match /users/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if isBootstrappedAdmin();
@@ -372,17 +367,22 @@ service cloud.firestore {
         && isValidUser(incoming(), userId)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isVerifiedUser()
-        && isValidId(userId)
-        && (isOwner(userId) || isAdmin())
+      allow update: if isValidId(userId)
         && isValidUser(incoming(), userId)
         && incoming().uid == existing().uid
-        && incoming().email == existing().email
-        && incoming().createdAt == existing().createdAt
+        && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'name', 'photoUrl', 'cep', 'phone', 'updatedAt'
-        ]);
+        && (
+          isAdmin()
+          || (
+            isVerifiedUser()
+            && isOwner(userId)
+            && incoming().email == existing().email
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'photoUrl', 'cep', 'phone', 'updatedAt'
+            ])
+          )
+        );
       allow delete: if isAdmin() && isValidId(userId);
     }
 
@@ -416,11 +416,8 @@ service cloud.firestore {
         && isValidOrder(incoming())
         && incoming().userId == existing().userId
         && incoming().code == existing().code
-        && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'statusStep', 'trackingCode', 'paymentStatus', 'updatedAt'
-        ]);
+        && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
+        && incoming().updatedAt == request.time;
       allow delete: if isAdmin() && isValidId(orderId);
     }
 
@@ -437,11 +434,8 @@ service cloud.firestore {
         && isValidId(couponId)
         && isValidCoupon(incoming())
         && incoming().code == existing().code
-        && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'type', 'value', 'label', 'active', 'updatedAt'
-        ]);
+        && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
+        && incoming().updatedAt == request.time;
       allow delete: if isAdmin() && isValidId(couponId);
     }
 
@@ -469,9 +463,8 @@ service cloud.firestore {
         && incoming().id == existing().id
         && incoming().productId == existing().productId
         && incoming().userId == existing().userId
-        && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+        && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
+        && incoming().updatedAt == request.time;
       allow delete: if (isVerifiedUser() && isValidId(reviewId) && existing().userId == request.auth.uid)
         || (isAdmin() && isValidId(reviewId));
     }
@@ -493,11 +486,8 @@ service cloud.firestore {
         && isValidQuestion(incoming())
         && incoming().userId == existing().userId
         && incoming().productId == existing().productId
-        && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'answer', 'answered', 'date', 'updatedAt'
-        ]);
+        && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
+        && incoming().updatedAt == request.time;
       allow delete: if (isVerifiedUser() && isValidId(questionId) && existing().userId == request.auth.uid)
         || (isAdmin() && isValidId(questionId));
     }
@@ -544,16 +534,8 @@ service cloud.firestore {
         && isValidId(trackingId)
         && isValidTracking(incoming())
         && incoming().code == existing().code
-        && incoming().createdAt == existing().createdAt
-        && incoming().createdAtLabel == existing().createdAtLabel
-        && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'orderCode', 'customerLabel', 'maskedCpf', 'productSummary', 'cityState',
-          'originCityState', 'destinationCityState', 'currentLocation', 'routeProgress',
-          'invoiceNumber', 'orderTotal', 'weightKg',
-          'shippingLabel', 'statusStep', 'statusNote', 'active',
-          'updatedAtLabel', 'updatedAt'
-        ]);
+        && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
+        && incoming().updatedAt == request.time;
       allow delete: if isAdmin() && isValidId(trackingId);
 
       // Private PII subcollection for NF-e, shipping label & WhatsApp dispatch (Admin only)
@@ -613,7 +595,7 @@ service cloud.firestore {
         && data.orderCode is string && data.orderCode.size() >= 2 && data.orderCode.size() <= 40
         && data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 200
         && (!('productId' in data) || (data.productId is number && data.productId >= 0))
-        && (!('productImage' in data) || (data.productImage is string && data.productImage.size() <= 500))
+        && (!('productImage' in data) || (data.productImage is string && data.productImage.size() <= 2000))
         && (!('category' in data) || (data.category is string && data.category.size() <= 60))
         && (!('customerLabel' in data) || (data.customerLabel is string && data.customerLabel.size() <= 80))
         && (!('showCustomerName' in data) || data.showCustomerName is bool)
@@ -627,7 +609,7 @@ service cloud.firestore {
         && data.currentStage is number && data.currentStage >= 0 && data.currentStage <= 13
         && (!('trackingCode' in data) || (data.trackingCode is string && data.trackingCode.size() <= 60))
         && (!('carrierName' in data) || (data.carrierName is string && data.carrierName.size() <= 80))
-        && (!('officialTrackingUrl' in data) || (data.officialTrackingUrl is string && data.officialTrackingUrl.size() <= 500))
+        && (!('officialTrackingUrl' in data) || (data.officialTrackingUrl is string && data.officialTrackingUrl.size() <= 2000))
         && (!('purchasedAt' in data) || (data.purchasedAt is string && data.purchasedAt.size() <= 40))
         && (!('postedAt' in data) || (data.postedAt is string && data.postedAt.size() <= 40))
         && (!('estimatedDelivery' in data) || (data.estimatedDelivery is string && data.estimatedDelivery.size() <= 40))
@@ -710,9 +692,9 @@ service cloud.firestore {
         && (!('showCityState' in data) || data.showCityState is bool)
         && data.rating is number && data.rating >= 1 && data.rating <= 5
         && data.comment is string && data.comment.size() >= 2 && data.comment.size() <= 1200
-        && (!('mediaUrl' in data) || (data.mediaUrl is string && data.mediaUrl.size() <= 1000))
+        && (!('mediaUrl' in data) || (data.mediaUrl is string && data.mediaUrl.size() <= 2000))
         && (!('mediaType' in data) || data.mediaType in ['none', 'image', 'video'])
-        && (!('thumbnailUrl' in data) || (data.thumbnailUrl is string && data.thumbnailUrl.size() <= 1000))
+        && (!('thumbnailUrl' in data) || (data.thumbnailUrl is string && data.thumbnailUrl.size() <= 2000))
         && (!('reviewDate' in data) || (data.reviewDate is string && data.reviewDate.size() <= 40))
         && data.verifiedPurchase is bool
         && data.status in ['pending', 'approved', 'rejected']
@@ -740,8 +722,8 @@ service cloud.firestore {
         && data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 200
         && data.category is string && data.category.size() >= 1 && data.category.size() <= 60
         && data.mediaType in ['image', 'video']
-        && data.mediaUrl is string && data.mediaUrl.size() >= 1 && data.mediaUrl.size() <= 1200
-        && (!('thumbnailUrl' in data) || (data.thumbnailUrl is string && data.thumbnailUrl.size() <= 1200))
+        && data.mediaUrl is string && data.mediaUrl.size() >= 1 && data.mediaUrl.size() <= 2000
+        && (!('thumbnailUrl' in data) || (data.thumbnailUrl is string && data.thumbnailUrl.size() <= 2000))
         && (!('storagePath' in data) || (data.storagePath is string && data.storagePath.size() <= 300))
         && (!('thumbnailStoragePath' in data) || (data.thumbnailStoragePath is string && data.thumbnailStoragePath.size() <= 300))
         && (!('caption' in data) || (data.caption is string && data.caption.size() <= 500))
@@ -801,7 +783,7 @@ service cloud.firestore {
         && isValidClientOrder(incoming())
         && incoming().id == existing().id
         && incoming().publicToken == existing().publicToken
-        && incoming().createdAt == existing().createdAt
+        && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
         && incoming().updatedAt == request.time;
       allow delete: if isAdmin() && isValidId(orderId);
 
@@ -836,7 +818,7 @@ service cloud.firestore {
         && isValidOrderTrackingEvent(incoming())
         && incoming().id == existing().id
         && incoming().orderId == existing().orderId
-        && incoming().createdAt == existing().createdAt
+        && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
         && incoming().updatedAt == request.time;
       allow delete: if isAdmin() && isValidId(eventId);
     }
@@ -872,7 +854,7 @@ service cloud.firestore {
         && isValidId(reviewId)
         && isValidClientReview(incoming())
         && incoming().id == existing().id
-        && incoming().createdAt == existing().createdAt
+        && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
         && incoming().updatedAt == request.time;
       allow delete: if isAdmin() && isValidId(reviewId);
     }
@@ -893,7 +875,7 @@ service cloud.firestore {
         && isValidId(mediaId)
         && isValidClientMedia(incoming())
         && incoming().id == existing().id
-        && incoming().createdAt == existing().createdAt
+        && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
         && incoming().updatedAt == request.time;
       allow delete: if isAdmin() && isValidId(mediaId);
     }

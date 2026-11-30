@@ -18,7 +18,6 @@ import {
   Truck,
   Upload,
 } from 'lucide-react';
-import storageRulesText from '../../storage.rules?raw';
 import { MarketplaceProduct } from '../data/marketplaceCatalog';
 import {
   ClientMediaItem,
@@ -38,11 +37,9 @@ import {
   normalizeMediaCategory,
 } from '../lib/meusClientes';
 import {
-  STORAGE_RULES_STALE_EVENT,
   detectMediaKind,
   uploadClientMediaFile,
 } from '../lib/mediaUpload';
-import { FIRESTORE_RULES_STALE_EVENT } from '../services/firestoreStore';
 import {
   deleteClientMediaAdmin,
   deleteClientOrderAdmin,
@@ -55,7 +52,6 @@ import {
   saveMeusClientesSettingsAdmin,
   saveTrackingEventAdmin,
 } from '../services/meusClientesStore';
-import { FirestoreRulesSyncNotice } from './FirestoreRulesSyncNotice';
 
 type AdminMcSubTab = 'orders' | 'media' | 'reviews' | 'tracking' | 'settings';
 
@@ -68,8 +64,6 @@ interface AdminMeusClientesPanelProps {
   settings: MeusClientesSettings;
   privateDetailsByOrderId: Record<string, ClientOrderPrivateDetails>;
   adminEmail: string;
-  firebaseProjectId?: string;
-  firebaseDatabaseId?: string;
   onOpenPublicHub: () => void;
   onOpenOrderPublicPage: (publicToken: string) => void;
   onOpenMainAdmin?: () => void;
@@ -86,8 +80,6 @@ export function AdminMeusClientesPanel({
   settings,
   privateDetailsByOrderId,
   adminEmail,
-  firebaseProjectId = 'gen-lang-client-0985344295',
-  firebaseDatabaseId = '',
   onOpenPublicHub,
   onOpenOrderPublicPage,
   onOpenMainAdmin,
@@ -96,20 +88,6 @@ export function AdminMeusClientesPanel({
 }: AdminMeusClientesPanelProps) {
   const [subTab, setSubTab] = useState<AdminMcSubTab>('orders');
   const [busy, setBusy] = useState(false);
-  const [firestoreRulesWarning, setFirestoreRulesWarning] = useState(false);
-  const [storageRulesWarning, setStorageRulesWarning] = useState(false);
-  const [copiedStorageRules, setCopiedStorageRules] = useState(false);
-
-  useEffect(() => {
-    const onFs = () => setFirestoreRulesWarning(true);
-    const onSt = () => setStorageRulesWarning(true);
-    window.addEventListener(FIRESTORE_RULES_STALE_EVENT, onFs);
-    window.addEventListener(STORAGE_RULES_STALE_EVENT, onSt);
-    return () => {
-      window.removeEventListener(FIRESTORE_RULES_STALE_EVENT, onFs);
-      window.removeEventListener(STORAGE_RULES_STALE_EVENT, onSt);
-    };
-  }, []);
 
   const counters = useMemo(() => computeMeusClientesCounters(orders, reviews), [orders, reviews]);
   const pendingReviewsCount = useMemo(
@@ -535,19 +513,6 @@ export function AdminMeusClientesPanel({
     }
   };
 
-  const handleCopyStorageRules = () => {
-    if (navigator.clipboard?.writeText) {
-      navigator.clipboard
-        .writeText(storageRulesText)
-        .then(() => {
-          setCopiedStorageRules(true);
-          onNotify('Regras do Firebase Storage (storage.rules) copiadas!');
-          window.setTimeout(() => setCopiedStorageRules(false), 3000);
-        })
-        .catch(() => onNotify('Erro ao copiar storage.rules.'));
-    }
-  };
-
   const copyToClipboard = (text: string, msg: string) => {
     if (navigator.clipboard?.writeText) {
       navigator.clipboard
@@ -616,60 +581,6 @@ export function AdminMeusClientesPanel({
           </div>
         ))}
       </div>
-
-      {/* Avisos de Regras Firebase se necessários */}
-      {firestoreRulesWarning && (
-        <FirestoreRulesSyncNotice
-          projectId={firebaseProjectId}
-          databaseId={firebaseDatabaseId}
-          connectedEmail={adminEmail}
-          onNotify={onNotify}
-          onDismiss={() => setFirestoreRulesWarning(false)}
-        />
-      )}
-
-      {storageRulesWarning && (
-        <div
-          role="alert"
-          className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-xs text-amber-950 space-y-2"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <strong className="text-sm">
-              Ative o Firebase Storage e publique as regras (storage.rules)
-            </strong>
-            <button
-              type="button"
-              onClick={() => setStorageRulesWarning(false)}
-              className="px-2 py-0.5 font-bold"
-            >
-              ✕
-            </button>
-          </div>
-          <p className="m-0">
-            Para enviar fotos e vídeos diretamente em hospedagem estática (Netlify), habilite o
-            Storage no Firebase Console e cole o arquivo <code>storage.rules</code> na aba Rules.
-          </p>
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={handleCopyStorageRules}
-              className="px-3 py-1.5 rounded-lg bg-zinc-950 text-white font-bold"
-            >
-              {copiedStorageRules ? '✓ storage.rules copiado!' : 'Copiar storage.rules'}
-            </button>
-            <a
-              href={`https://console.firebase.google.com/project/${encodeURIComponent(
-                firebaseProjectId
-              )}/storage/rules`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="px-3 py-1.5 rounded-lg bg-white border border-amber-400 text-amber-950 font-bold"
-            >
-              Abrir Storage Rules no Firebase Console
-            </a>
-          </div>
-        </div>
-      )}
 
       {/* Navegação dos 5 Submódulos */}
       <div className="flex flex-wrap gap-2 border-b border-zinc-200 pb-3">

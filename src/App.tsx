@@ -42,19 +42,13 @@ import { ReviewInvitePage } from './components/ReviewInvitePage';
 import { AdminMeusClientesPanel } from './components/AdminMeusClientesPanel';
 import { FooterTrustSeals } from './components/FooterTrustSeals';
 import { SecurityRefundPage } from './components/SecurityRefundPage';
-import { FirebaseDomainAuthNotice } from './components/FirebaseDomainAuthNotice';
 import {
-  FIREBASE_DATABASE_ID,
-  FIREBASE_PROJECT_ID,
   PRIMARY_ADMIN_LOGIN_EMAIL,
   auth,
   createVerifiedAdminSessionToken,
   googleAuthProvider,
-  isBootstrappedAdminUser,
-  isValidAdminSessionToken,
   validateAdminPasswordLogin,
 } from './lib/firebase';
-import { classifyFirebaseAuthError } from './lib/firebaseAuthHelp';
 import { initMetaPixel, trackMetaAddToCart } from './lib/metaPixel';
 import { applyStorefrontSeo } from './lib/seo';
 import { detectVisitorRegion, VisitorRegion } from './services/regionLookup';
@@ -118,8 +112,6 @@ type ViewMode =
   | 'admin-meus-clientes'
   | 'admin';
 
-const ADMIN_SESSION_STORAGE_KEY = 'bt_admin_session_v2';
-
 export default function App() {
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [firebaseAdmin, setFirebaseAdmin] = useState<boolean>(false);
@@ -130,7 +122,6 @@ export default function App() {
   const [adminPassInput, setAdminPassInput] = useState<string>('');
   const [adminAuthError, setAdminAuthError] = useState<string>('');
   const [authLoading, setAuthLoading] = useState<boolean>(false);
-  const [unauthorizedDomainHost, setUnauthorizedDomainHost] = useState<string | null>(null);
 
   const [firestoreProducts, setFirestoreProducts] = useState<MarketplaceProduct[]>([]);
   const [costMap, setCostMap] = useState<CostMap>({});
@@ -212,10 +203,6 @@ export default function App() {
   const isAdmin = firebaseAdmin || sessionAdminVerified;
   const orders: MarketplaceOrder[] =
     currentUser || isAdmin ? firestoreOrders : localOrders;
-  const isBootstrappedAdmin = isBootstrappedAdminUser(
-    currentUser?.email,
-    currentUser?.emailVerified
-  );
 
   useEffect(() => {
     try {
@@ -509,17 +496,18 @@ export default function App() {
     setAuthLoading(true);
     try {
       const cred = await signInWithPopup(auth, googleAuthProvider);
-      setUnauthorizedDomainHost(null);
       setLoginOpen(false);
       showToast(`Bem-vindo(a), ${cred.user.displayName || 'Cliente'}!`);
     } catch (err) {
-      const hostname = typeof window !== 'undefined' ? window.location.hostname : '';
-      const classified = classifyFirebaseAuthError(err, hostname);
-      if (classified.kind === 'unauthorized-domain') {
-        setUnauthorizedDomainHost(classified.hostname);
-        showToast(classified.toastMessage, 6500);
-      } else if (classified.kind !== 'popup-closed' && classified.toastMessage) {
-        showToast(classified.toastMessage, 4500);
+      const code =
+        typeof err === 'object' && err && 'code' in err
+          ? String((err as { code?: string }).code || '')
+          : '';
+      if (code !== 'auth/popup-closed-by-user' && code !== 'auth/cancelled-popup-request') {
+        showToast(
+          'Login Google indisponível neste domínio. Use o e-mail e senha de administrador.',
+          4500
+        );
       }
     } finally {
       setAuthLoading(false);
@@ -534,9 +522,10 @@ export default function App() {
       return;
     }
 
+    const submittedPassword = adminPassInput;
     const verifiedToken = createVerifiedAdminSessionToken(
       PRIMARY_ADMIN_LOGIN_EMAIL,
-      adminPassInput
+      submittedPassword
     );
     if (!verifiedToken) {
       setAdminAuthError('Credenciais administrativas inválidas.');
@@ -544,6 +533,22 @@ export default function App() {
     }
     setSessionAdminVerified(true);
     persistAdminSessionToken(verifiedToken);
+
+    void fetch('/api/admin/auth/session', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: PRIMARY_ADMIN_LOGIN_EMAIL,
+        password: submittedPassword,
+      }),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { sessionToken?: string } | null) => {
+        if (data?.sessionToken) {
+          persistAdminSessionToken(data.sessionToken);
+        }
+      })
+      .catch(() => undefined);
 
     setLoginOpen(false);
     setAdminPassInput('');
@@ -1093,8 +1098,6 @@ export default function App() {
                   adminEmail={
                     currentUser?.email || (sessionAdminVerified ? PRIMARY_ADMIN_LOGIN_EMAIL : '')
                   }
-                  firebaseProjectId={FIREBASE_PROJECT_ID}
-                  firebaseDatabaseId={FIREBASE_DATABASE_ID}
                   onOpenPublicHub={() => navigateView('meus-clientes')}
                   onOpenOrderPublicPage={(tok) => openMcOrder(tok)}
                   onOpenMainAdmin={() => navigateView('admin')}
@@ -1114,11 +1117,6 @@ export default function App() {
                   adminEmail={
                     currentUser?.email || (sessionAdminVerified ? PRIMARY_ADMIN_LOGIN_EMAIL : '')
                   }
-                  isBootstrappedAdmin={isBootstrappedAdmin}
-                  unauthorizedDomainHost={unauthorizedDomainHost}
-                  firebaseProjectId={FIREBASE_PROJECT_ID}
-                  firebaseDatabaseId={FIREBASE_DATABASE_ID}
-                  onConnectGoogleAdmin={handleGoogleSignIn}
                   onAdminLogout={handleSignOut}
                   onBackToStore={() => goHome()}
                   onOpenOrdersShowcase={() => navigateView('showcase')}
@@ -1217,15 +1215,6 @@ export default function App() {
                     Voltar à loja
                   </button>
                 </div>
-
-                {unauthorizedDomainHost && (
-                  <FirebaseDomainAuthNotice
-                    hostname={unauthorizedDomainHost}
-                    projectId={FIREBASE_PROJECT_ID}
-                    onRetryGoogleSignIn={handleGoogleSignIn}
-                    onNotify={showToast}
-                  />
-                )}
               </div>
             )}
           </div>
@@ -2047,15 +2036,6 @@ export default function App() {
                   <span className="font-bold text-lime-700">G</span>
                   <span>{authLoading ? 'Conectando...' : 'Entrar com Google'}</span>
                 </button>
-
-                {unauthorizedDomainHost && (
-                  <FirebaseDomainAuthNotice
-                    hostname={unauthorizedDomainHost}
-                    projectId={FIREBASE_PROJECT_ID}
-                    onRetryGoogleSignIn={handleGoogleSignIn}
-                    onNotify={showToast}
-                  />
-                )}
 
                 <div className="flex items-center gap-3 text-[11px] text-zinc-400">
                   <span className="flex-1 h-px bg-zinc-200" />

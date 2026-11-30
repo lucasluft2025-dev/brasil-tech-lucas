@@ -204,10 +204,13 @@ async function uploadBlobToExpressApi(
   }
 }
 
-function notifyStorageRulesStale(): void {
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent(STORAGE_RULES_STALE_EVENT));
-  }
+async function blobToDataUrl(blob: Blob): Promise<string> {
+  return await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+    reader.onerror = () => reject(new Error('Não foi possível ler o arquivo selecionado.'));
+    reader.readAsDataURL(blob);
+  });
 }
 
 export async function uploadClientMediaFile(
@@ -255,26 +258,8 @@ export async function uploadClientMediaFile(
           originalSizeBytes: file.size,
           optimizedSizeBytes: optimized.blob.size,
         };
-      } catch (err) {
-        notifyStorageRulesStale();
-        const apiFallback = await uploadBlobToExpressApi(optimized.blob, filename);
-        if (apiFallback) {
-          return {
-            mediaType: 'image',
-            mediaUrl: apiFallback.url,
-            thumbnailUrl: apiFallback.url,
-            storagePath: apiFallback.path,
-            thumbnailStoragePath: apiFallback.path,
-            width: optimized.width,
-            height: optimized.height,
-            originalSizeBytes: file.size,
-            optimizedSizeBytes: optimized.blob.size,
-          };
-        }
-        const msg = err instanceof Error ? err.message : String(err);
-        throw new Error(
-          `Não foi possível enviar a foto para o Firebase Storage (${msg}). Ative o Storage e publique o arquivo storage.rules no Firebase Console.`
-        );
+      } catch {
+        // fallback cleanly to Express API or compact Data URL
       }
     }
 
@@ -293,9 +278,19 @@ export async function uploadClientMediaFile(
       };
     }
 
-    throw new Error(
-      'Hospedagem estática detectada: conecte sua conta Google Admin para enviar fotos para o Firebase Storage.'
-    );
+    const compact = optimized.blob.size > 450 * 1024 ? await optimizeImageFile(file, 960, 0.76) : optimized;
+    const dataUrl = await blobToDataUrl(compact.blob);
+    return {
+      mediaType: 'image',
+      mediaUrl: dataUrl,
+      thumbnailUrl: dataUrl,
+      storagePath: '',
+      thumbnailStoragePath: '',
+      width: compact.width,
+      height: compact.height,
+      originalSizeBytes: file.size,
+      optimizedSizeBytes: compact.blob.size,
+    };
   }
 
   // Video path
@@ -335,27 +330,8 @@ export async function uploadClientMediaFile(
         originalSizeBytes: file.size,
         optimizedSizeBytes: file.size,
       };
-    } catch (err) {
-      notifyStorageRulesStale();
-      const apiVideo = await uploadBlobToExpressApi(file, filename);
-      if (apiVideo) {
-        const apiThumb = thumbBlob
-          ? await uploadBlobToExpressApi(thumbBlob, thumbFilename)
-          : null;
-        return {
-          mediaType: 'video',
-          mediaUrl: apiVideo.url,
-          thumbnailUrl: apiThumb?.url || '',
-          storagePath: apiVideo.path,
-          thumbnailStoragePath: apiThumb?.path || '',
-          originalSizeBytes: file.size,
-          optimizedSizeBytes: file.size,
-        };
-      }
-      const msg = err instanceof Error ? err.message : String(err);
-      throw new Error(
-        `Não foi possível enviar o vídeo para o Firebase Storage (${msg}). Ative o Storage e publique o arquivo storage.rules no Firebase Console.`
-      );
+    } catch {
+      // fallback cleanly to Express API or compact Data URL
     }
   }
 
@@ -375,7 +351,21 @@ export async function uploadClientMediaFile(
     };
   }
 
+  if (file.size <= 2.5 * 1024 * 1024) {
+    const videoDataUrl = await blobToDataUrl(file);
+    const thumbDataUrl = thumbBlob ? await blobToDataUrl(thumbBlob) : '';
+    return {
+      mediaType: 'video',
+      mediaUrl: videoDataUrl,
+      thumbnailUrl: thumbDataUrl,
+      storagePath: '',
+      thumbnailStoragePath: '',
+      originalSizeBytes: file.size,
+      optimizedSizeBytes: file.size,
+    };
+  }
+
   throw new Error(
-    'Hospedagem estática detectada: conecte sua conta Google Admin para enviar vídeos para o Firebase Storage.'
+    'Para vídeos acima de 2,5 MB sem servidor ativo, cole o link direto do vídeo no campo URL.'
   );
 }

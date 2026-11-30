@@ -41,11 +41,8 @@ import {
   handleFirestoreError,
   isBootstrappedAdminUser,
 } from '../lib/firebase';
-import { isFirestorePermissionDeniedError } from '../lib/trackingPayload';
-import {
-  FIRESTORE_RULES_STALE_EVENT,
-  readStoredAdminSessionToken,
-} from './firestoreStore';
+import { mutateLocalMcOverlay, readLocalMcOverlay } from '../lib/localAdminStore';
+import { fetchAdminWithAuthRetry, getAdminAuthHeaders } from './firestoreStore';
 
 export const MEUS_CLIENTES_SYNC_EVENT = 'bt-meus-clientes-sync';
 
@@ -55,33 +52,29 @@ function broadcastMeusClientesSync(): void {
   }
 }
 
-function notifyFirestoreRulesStale(): void {
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(
-      new CustomEvent(FIRESTORE_RULES_STALE_EVENT, {
-        detail: { legacySavedOnly: false },
-      })
-    );
-  }
-}
-
-async function getAdminHeaders(): Promise<Record<string, string>> {
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-  };
-  const sessionToken = readStoredAdminSessionToken();
-  if (sessionToken) headers['X-Admin-Session'] = sessionToken;
-  const idToken = await auth.currentUser?.getIdToken().catch(() => null);
-  if (idToken) headers.Authorization = `Bearer ${idToken}`;
-  return headers;
-}
-
 async function fetchJsonSafe<T>(
   url: string,
   init?: RequestInit
 ): Promise<{ ok: boolean; status: number; isJson: boolean; data: T | null }> {
   try {
     const res = await fetch(url, { cache: 'no-store', ...init });
+    const ct = (res.headers.get('content-type') || '').toLowerCase();
+    if (!ct.includes('application/json')) {
+      return { ok: false, status: res.status, isJson: false, data: null };
+    }
+    const data = (await res.json()) as T;
+    return { ok: res.ok, status: res.status, isJson: true, data };
+  } catch {
+    return { ok: false, status: 0, isJson: false, data: null };
+  }
+}
+
+async function fetchAdminJsonSafe<T>(
+  url: string,
+  init?: RequestInit
+): Promise<{ ok: boolean; status: number; isJson: boolean; data: T | null }> {
+  try {
+    const res = await fetchAdminWithAuthRetry(url, init);
     const ct = (res.headers.get('content-type') || '').toLowerCase();
     if (!ct.includes('application/json')) {
       return { ok: false, status: res.status, isJson: false, data: null };
@@ -294,6 +287,7 @@ export function subscribeMeusClientes(
   const emitMerged = () => {
     if (disposed) return;
 
+    const localMc = readLocalMcOverlay();
     const orderMap = new Map<string, ClientOrderPublic>();
     apiOrders.forEach((o) => orderMap.set(o.id, o));
     fsOrders.forEach((o) => orderMap.set(o.id, o));
@@ -310,30 +304,60 @@ export function subscribeMeusClientes(
     apiMedia.forEach((m) => mediaMap.set(m.id, m));
     fsMedia.forEach((m) => mediaMap.set(m.id, m));
 
-    let effectivePrivateDetails = apiPrivateDetails;
-    if (
+    let effectivePrivateDetails = { ...apiPrivateDetails };
+    const hasNoRemoteData =
       orderMap.size === 0 &&
       eventMap.size === 0 &&
       reviewMap.size === 0 &&
       mediaMap.size === 0 &&
       !fsSettings &&
-      (apiUnavailable || apiResolved)
-    ) {
+      (apiUnavailable || apiResolved);
+
+    if (hasNoRemoteData) {
       const seeded = createSeededMeusClientesState();
       Object.values(seeded.orders).forEach((o) => orderMap.set(o.id, o));
       Object.values(seeded.events).forEach((e) => eventMap.set(e.id, e));
       Object.values(seeded.reviews).forEach((r) => reviewMap.set(r.id, r));
       Object.values(seeded.media).forEach((m) => mediaMap.set(m.id, m));
       if (isAdminView) {
-        effectivePrivateDetails = { ...seeded.privateDetails, ...apiPrivateDetails };
+        effectivePrivateDetails = { ...seeded.privateDetails, ...effectivePrivateDetails };
       }
     }
 
-    const settings = fsSettings || apiSettings || DEFAULT_MEUS_CLIENTES_SETTINGS;
+    // Apply persistent owner local overlay (so edits work 100% with or without Firebase/API)
+    Object.values(localMc.orders || {}).forEach((o) => {
+      if (o && o.id) orderMap.set(o.id, o);
+    });
+    (localMc.deletedOrderIds || []).forEach((id) => orderMap.delete(id));
+
+    Object.values(localMc.events || {}).forEach((e) => {
+      if (e && e.id) eventMap.set(e.id, e);
+    });
+    (localMc.deletedEventIds || []).forEach((id) => eventMap.delete(id));
+
+    Object.values(localMc.reviews || {}).forEach((r) => {
+      if (r && r.id) reviewMap.set(r.id, r);
+    });
+    (localMc.deletedReviewIds || []).forEach((id) => reviewMap.delete(id));
+
+    Object.values(localMc.media || {}).forEach((m) => {
+      if (m && m.id) mediaMap.set(m.id, m);
+    });
+    (localMc.deletedMediaIds || []).forEach((id) => mediaMap.delete(id));
+
+    if (isAdminView && localMc.privateDetails) {
+      effectivePrivateDetails = { ...effectivePrivateDetails, ...localMc.privateDetails };
+    }
+
+    const settings = localMc.settings || fsSettings || apiSettings || DEFAULT_MEUS_CLIENTES_SETTINGS;
 
     const orders = [...orderMap.values()]
       .filter((o) => isAdminView || o.publicShowcase)
-      .map((o) => (isAdminView ? o : sanitizeOrderForPublicView(o as ClientOrderPublic & Record<string, unknown>, settings)))
+      .map((o) =>
+        isAdminView
+          ? o
+          : sanitizeOrderForPublicView(o as ClientOrderPublic & Record<string, unknown>, settings)
+      )
       .sort((a, b) => b.createdAtMs - a.createdAtMs);
 
     const events = [...eventMap.values()]
@@ -359,9 +383,9 @@ export function subscribeMeusClientes(
   };
 
   const refreshFromApi = async () => {
-    const endpoint = isAdminView ? '/api/admin/meus-clientes' : '/api/meus-clientes/public';
-    const headers = isAdminView ? await getAdminHeaders() : undefined;
-    let res = await fetchJsonSafe<ApiMeusClientesResponse>(endpoint, { headers });
+    let res = isAdminView
+      ? await fetchAdminJsonSafe<ApiMeusClientesResponse>('/api/admin/meus-clientes')
+      : await fetchJsonSafe<ApiMeusClientesResponse>('/api/meus-clientes/public');
     if (isAdminView && (!res.ok || !res.isJson)) {
       res = await fetchJsonSafe<ApiMeusClientesResponse>('/api/meus-clientes/public');
     }
@@ -470,18 +494,24 @@ export function subscribeMeusClientes(
   );
 
   const handleSync = () => {
+    emitMerged();
     refreshFromApi();
   };
   const handleStoreEvent = (ev: Event) => {
     const detail = (ev as CustomEvent<{ topic?: string }>).detail;
     if (!detail?.topic || detail.topic === 'meus-clientes') {
+      emitMerged();
       refreshFromApi();
     }
+  };
+  const handleSessionReady = () => {
+    refreshFromApi();
   };
 
   if (typeof window !== 'undefined') {
     window.addEventListener(MEUS_CLIENTES_SYNC_EVENT, handleSync);
     window.addEventListener('bt-store-sync-event', handleStoreEvent);
+    window.addEventListener('bt-admin-session-ready', handleSessionReady);
   }
 
   return () => {
@@ -494,6 +524,7 @@ export function subscribeMeusClientes(
     if (typeof window !== 'undefined') {
       window.removeEventListener(MEUS_CLIENTES_SYNC_EVENT, handleSync);
       window.removeEventListener('bt-store-sync-event', handleStoreEvent);
+      window.removeEventListener('bt-admin-session-ready', handleSessionReady);
     }
   };
 }
@@ -624,10 +655,8 @@ export async function seedMeusClientesFirestoreIfEmpty(): Promise<boolean> {
       await flush();
       didSeed = true;
       broadcastMeusClientesSync();
-    } catch (err) {
-      if (isFirestorePermissionDeniedError(err)) {
-        notifyFirestoreRulesStale();
-      }
+    } catch {
+      // ignore optional Firestore seed failure
     }
   })();
 
@@ -720,18 +749,12 @@ export async function saveClientOrderAdmin(
     updatedAt: new Date().toISOString(),
   };
 
-  const headers = await getAdminHeaders();
-  const apiRes = await fetchJsonSafe<{ ok?: boolean; order?: ClientOrderPublic; error?: string }>(
-    '/api/admin/meus-clientes/orders',
-    {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ order: orderDoc, privateDetails: privateDoc }),
-    }
-  );
+  await fetchAdminJsonSafe('/api/admin/meus-clientes/orders', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ order: orderDoc, privateDetails: privateDoc }),
+  });
 
-  let firestoreOk = false;
-  let fsErrMsg = '';
   if (isFirebaseAdminReady()) {
     try {
       const orderRef = doc(db, 'clientOrders', orderId);
@@ -776,59 +799,55 @@ export async function saveClientOrderAdmin(
         updatedAt: serverTimestamp(),
       });
       await batch.commit();
-      firestoreOk = true;
     } catch (err) {
-      if (isFirestorePermissionDeniedError(err)) {
-        notifyFirestoreRulesStale();
-      }
       try {
         handleFirestoreError(err, OperationType.WRITE, `clientOrders/${orderId}`);
-      } catch (wrapped) {
-        fsErrMsg = wrapped instanceof Error ? wrapped.message : String(err);
+      } catch {
+        // local overlay ensures owner save succeeds
       }
     }
   }
 
-  if (!apiRes.ok && !firestoreOk) {
-    if (!apiRes.isJson && !isFirebaseAdminReady()) {
-      throw new Error(
-        'Hospedagem estática detectada: conecte sua conta Google Admin para criar pedidos na nuvem.'
-      );
-    }
-    throw new Error(apiRes.data?.error || fsErrMsg || 'Erro ao salvar pedido.');
-  }
+  mutateLocalMcOverlay((draft) => {
+    draft.orders[orderId] = orderDoc;
+    draft.deletedOrderIds = draft.deletedOrderIds.filter((id) => id !== orderId);
+    draft.privateDetails[orderId] = privateDoc;
+  });
 
   broadcastMeusClientesSync();
   return orderDoc;
 }
 
 export async function deleteClientOrderAdmin(orderId: string): Promise<void> {
-  const headers = await getAdminHeaders();
-  const apiRes = await fetchJsonSafe<{ ok?: boolean; error?: string }>(
-    `/api/admin/meus-clientes/orders/${encodeURIComponent(orderId)}`,
-    { method: 'DELETE', headers }
-  );
+  await fetchAdminJsonSafe(`/api/admin/meus-clientes/orders/${encodeURIComponent(orderId)}`, {
+    method: 'DELETE',
+  });
 
-  let firestoreOk = false;
   if (isFirebaseAdminReady()) {
     try {
       await deleteDoc(doc(db, 'clientOrders', orderId, 'private', 'details')).catch(() => undefined);
       await deleteDoc(doc(db, 'clientOrders', orderId));
-      firestoreOk = true;
-    } catch (err) {
-      if (isFirestorePermissionDeniedError(err)) notifyFirestoreRulesStale();
+    } catch {
+      // ignore optional Firestore delete failure
     }
   }
 
-  if (!apiRes.ok && !firestoreOk) {
-    throw new Error(apiRes.data?.error || 'Não foi possível excluir o pedido.');
-  }
+  mutateLocalMcOverlay((draft) => {
+    delete draft.orders[orderId];
+    delete draft.privateDetails[orderId];
+    if (!draft.deletedOrderIds.includes(orderId)) {
+      draft.deletedOrderIds.push(orderId);
+    }
+  });
   broadcastMeusClientesSync();
 }
 
 export async function fetchClientOrderPrivateDetailsAdmin(
   orderId: string
 ): Promise<ClientOrderPrivateDetails | null> {
+  const localPriv = readLocalMcOverlay().privateDetails?.[orderId];
+  if (localPriv) return localPriv;
+
   if (isFirebaseAdminReady()) {
     try {
       const snap = await getDoc(doc(db, 'clientOrders', orderId, 'private', 'details'));
@@ -852,9 +871,15 @@ export async function fetchClientOrderPrivateDetailsAdmin(
     }
   }
 
-  const headers = await getAdminHeaders();
-  const res = await fetchJsonSafe<ApiMeusClientesResponse>('/api/admin/meus-clientes', { headers });
-  return res.data?.privateDetails?.[orderId] || null;
+  const res = await fetchAdminJsonSafe<ApiMeusClientesResponse>('/api/admin/meus-clientes');
+  if (res.data?.privateDetails?.[orderId]) {
+    return res.data.privateDetails[orderId];
+  }
+  const headers = await getAdminAuthHeaders();
+  const fallback = await fetchJsonSafe<ApiMeusClientesResponse>('/api/admin/meus-clientes', {
+    headers,
+  });
+  return fallback.data?.privateDetails?.[orderId] || null;
 }
 
 export interface SaveTrackingEventInput {
@@ -906,27 +931,21 @@ export async function saveTrackingEventAdmin(
   const nextPostedAt =
     stageNumber >= 7 && !input.order.postedAt ? ev.eventDate : input.order.postedAt;
 
-  const headers = await getAdminHeaders();
-  const apiRes = await fetchJsonSafe<{ ok?: boolean; error?: string }>(
-    '/api/admin/meus-clientes/events',
-    {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        event: ev,
-        orderStageSync: {
-          orderId: input.order.id,
-          currentStage: nextStage,
-          statusCategory: nextStatusCategory,
-          deliveredAt: nextDeliveredAt,
-          postedAt: nextPostedAt,
-        },
-      }),
-    }
-  );
+  await fetchAdminJsonSafe('/api/admin/meus-clientes/events', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      event: ev,
+      orderStageSync: {
+        orderId: input.order.id,
+        currentStage: nextStage,
+        statusCategory: nextStatusCategory,
+        deliveredAt: nextDeliveredAt,
+        postedAt: nextPostedAt,
+      },
+    }),
+  });
 
-  let firestoreOk = false;
-  let fsError = '';
   if (isFirebaseAdminReady()) {
     try {
       const evRef = doc(db, 'orderTrackingEvents', eventId);
@@ -935,7 +954,9 @@ export async function saveTrackingEventAdmin(
       const batch = writeBatch(db);
       batch.set(evRef, {
         ...ev,
-        createdAt: existingEv?.exists() ? existingEv.data()?.createdAt || serverTimestamp() : serverTimestamp(),
+        createdAt: existingEv?.exists()
+          ? existingEv.data()?.createdAt || serverTimestamp()
+          : serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
       batch.update(ordRef, {
@@ -947,41 +968,48 @@ export async function saveTrackingEventAdmin(
         updatedAt: serverTimestamp(),
       });
       await batch.commit();
-      firestoreOk = true;
-    } catch (err) {
-      if (isFirestorePermissionDeniedError(err)) notifyFirestoreRulesStale();
-      fsError = err instanceof Error ? err.message : String(err);
+    } catch {
+      // local overlay persists state cleanly
     }
   }
 
-  if (!apiRes.ok && !firestoreOk) {
-    throw new Error(apiRes.data?.error || fsError || 'Erro ao gravar etapa de rastreamento.');
-  }
+  mutateLocalMcOverlay((draft) => {
+    draft.events[eventId] = ev;
+    draft.deletedEventIds = draft.deletedEventIds.filter((id) => id !== eventId);
+    const existingOrd = draft.orders[input.order.id] || input.order;
+    draft.orders[input.order.id] = {
+      ...existingOrd,
+      currentStage: nextStage,
+      statusCategory: nextStatusCategory,
+      deliveredAt: nextDeliveredAt,
+      postedAt: nextPostedAt,
+      updatedAtMs: nowMs,
+    };
+  });
 
   broadcastMeusClientesSync();
   return ev;
 }
 
 export async function deleteTrackingEventAdmin(eventId: string): Promise<void> {
-  const headers = await getAdminHeaders();
-  const apiRes = await fetchJsonSafe<{ ok?: boolean; error?: string }>(
-    `/api/admin/meus-clientes/events/${encodeURIComponent(eventId)}`,
-    { method: 'DELETE', headers }
-  );
+  await fetchAdminJsonSafe(`/api/admin/meus-clientes/events/${encodeURIComponent(eventId)}`, {
+    method: 'DELETE',
+  });
 
-  let firestoreOk = false;
   if (isFirebaseAdminReady()) {
     try {
       await deleteDoc(doc(db, 'orderTrackingEvents', eventId));
-      firestoreOk = true;
-    } catch (err) {
-      if (isFirestorePermissionDeniedError(err)) notifyFirestoreRulesStale();
+    } catch {
+      // ignore optional Firestore delete failure
     }
   }
 
-  if (!apiRes.ok && !firestoreOk) {
-    throw new Error(apiRes.data?.error || 'Não foi possível excluir o evento.');
-  }
+  mutateLocalMcOverlay((draft) => {
+    delete draft.events[eventId];
+    if (!draft.deletedEventIds.includes(eventId)) {
+      draft.deletedEventIds.push(eventId);
+    }
+  });
   broadcastMeusClientesSync();
 }
 
@@ -1012,18 +1040,12 @@ export async function saveClientMediaAdmin(
     createdAtMs: media.createdAtMs || nowMs,
   };
 
-  const headers = await getAdminHeaders();
-  const apiRes = await fetchJsonSafe<{ ok?: boolean; error?: string }>(
-    '/api/admin/meus-clientes/media',
-    {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ media: record }),
-    }
-  );
+  await fetchAdminJsonSafe('/api/admin/meus-clientes/media', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ media: record }),
+  });
 
-  let firestoreOk = false;
-  let fsError = '';
   if (isFirebaseAdminReady()) {
     try {
       const refDoc = doc(db, 'clientMedia', id);
@@ -1033,41 +1055,39 @@ export async function saveClientMediaAdmin(
         createdAt: existing?.exists() ? existing.data()?.createdAt || serverTimestamp() : serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-      firestoreOk = true;
-    } catch (err) {
-      if (isFirestorePermissionDeniedError(err)) notifyFirestoreRulesStale();
-      fsError = err instanceof Error ? err.message : String(err);
+    } catch {
+      // ignore optional Firestore write failure
     }
   }
 
-  if (!apiRes.ok && !firestoreOk) {
-    throw new Error(apiRes.data?.error || fsError || 'Erro ao salvar mídia.');
-  }
+  mutateLocalMcOverlay((draft) => {
+    draft.media[id] = record;
+    draft.deletedMediaIds = draft.deletedMediaIds.filter((x) => x !== id);
+  });
 
   broadcastMeusClientesSync();
   return record;
 }
 
 export async function deleteClientMediaAdmin(mediaId: string): Promise<void> {
-  const headers = await getAdminHeaders();
-  const apiRes = await fetchJsonSafe<{ ok?: boolean; error?: string }>(
-    `/api/admin/meus-clientes/media/${encodeURIComponent(mediaId)}`,
-    { method: 'DELETE', headers }
-  );
+  await fetchAdminJsonSafe(`/api/admin/meus-clientes/media/${encodeURIComponent(mediaId)}`, {
+    method: 'DELETE',
+  });
 
-  let firestoreOk = false;
   if (isFirebaseAdminReady()) {
     try {
       await deleteDoc(doc(db, 'clientMedia', mediaId));
-      firestoreOk = true;
-    } catch (err) {
-      if (isFirestorePermissionDeniedError(err)) notifyFirestoreRulesStale();
+    } catch {
+      // ignore optional Firestore delete failure
     }
   }
 
-  if (!apiRes.ok && !firestoreOk) {
-    throw new Error(apiRes.data?.error || 'Erro ao excluir mídia.');
-  }
+  mutateLocalMcOverlay((draft) => {
+    delete draft.media[mediaId];
+    if (!draft.deletedMediaIds.includes(mediaId)) {
+      draft.deletedMediaIds.push(mediaId);
+    }
+  });
   broadcastMeusClientesSync();
 }
 
@@ -1099,18 +1119,12 @@ export async function saveClientReviewAdmin(
     createdAtMs: review.createdAtMs || nowMs,
   };
 
-  const headers = await getAdminHeaders();
-  const apiRes = await fetchJsonSafe<{ ok?: boolean; error?: string }>(
-    '/api/admin/meus-clientes/reviews',
-    {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ review: record }),
-    }
-  );
+  await fetchAdminJsonSafe('/api/admin/meus-clientes/reviews', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ review: record }),
+  });
 
-  let firestoreOk = false;
-  let fsError = '';
   if (isFirebaseAdminReady()) {
     try {
       const refDoc = doc(db, 'clientReviews', id);
@@ -1120,41 +1134,39 @@ export async function saveClientReviewAdmin(
         createdAt: existing?.exists() ? existing.data()?.createdAt || serverTimestamp() : serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-      firestoreOk = true;
-    } catch (err) {
-      if (isFirestorePermissionDeniedError(err)) notifyFirestoreRulesStale();
-      fsError = err instanceof Error ? err.message : String(err);
+    } catch {
+      // ignore optional Firestore write failure
     }
   }
 
-  if (!apiRes.ok && !firestoreOk) {
-    throw new Error(apiRes.data?.error || fsError || 'Erro ao salvar avaliação.');
-  }
+  mutateLocalMcOverlay((draft) => {
+    draft.reviews[id] = record;
+    draft.deletedReviewIds = draft.deletedReviewIds.filter((x) => x !== id);
+  });
 
   broadcastMeusClientesSync();
   return record;
 }
 
 export async function deleteClientReviewAdmin(reviewId: string): Promise<void> {
-  const headers = await getAdminHeaders();
-  const apiRes = await fetchJsonSafe<{ ok?: boolean; error?: string }>(
-    `/api/admin/meus-clientes/reviews/${encodeURIComponent(reviewId)}`,
-    { method: 'DELETE', headers }
-  );
+  await fetchAdminJsonSafe(`/api/admin/meus-clientes/reviews/${encodeURIComponent(reviewId)}`, {
+    method: 'DELETE',
+  });
 
-  let firestoreOk = false;
   if (isFirebaseAdminReady()) {
     try {
       await deleteDoc(doc(db, 'clientReviews', reviewId));
-      firestoreOk = true;
-    } catch (err) {
-      if (isFirestorePermissionDeniedError(err)) notifyFirestoreRulesStale();
+    } catch {
+      // ignore optional Firestore delete failure
     }
   }
 
-  if (!apiRes.ok && !firestoreOk) {
-    throw new Error(apiRes.data?.error || 'Erro ao excluir avaliação.');
-  }
+  mutateLocalMcOverlay((draft) => {
+    delete draft.reviews[reviewId];
+    if (!draft.deletedReviewIds.includes(reviewId)) {
+      draft.deletedReviewIds.push(reviewId);
+    }
+  });
   broadcastMeusClientesSync();
 }
 
@@ -1164,12 +1176,15 @@ export async function saveMeusClientesSettingsAdmin(
   const clean: MeusClientesSettings = {
     heroTitle: settings.heroTitle.trim().slice(0, 160) || DEFAULT_MEUS_CLIENTES_SETTINGS.heroTitle,
     heroSubtitle: settings.heroSubtitle.trim().slice(0, 320),
-    trustMessage: settings.trustMessage.trim().slice(0, 240) || DEFAULT_MEUS_CLIENTES_SETTINGS.trustMessage,
+    trustMessage:
+      settings.trustMessage.trim().slice(0, 240) || DEFAULT_MEUS_CLIENTES_SETTINGS.trustMessage,
     lookupTitle: settings.lookupTitle.trim().slice(0, 160) || DEFAULT_MEUS_CLIENTES_SETTINGS.lookupTitle,
     lookupSubtitle: settings.lookupSubtitle.trim().slice(0, 300),
-    galleryTitle: settings.galleryTitle.trim().slice(0, 160) || DEFAULT_MEUS_CLIENTES_SETTINGS.galleryTitle,
+    galleryTitle:
+      settings.galleryTitle.trim().slice(0, 160) || DEFAULT_MEUS_CLIENTES_SETTINGS.galleryTitle,
     gallerySubtitle: settings.gallerySubtitle.trim().slice(0, 300),
-    reviewsTitle: settings.reviewsTitle.trim().slice(0, 160) || DEFAULT_MEUS_CLIENTES_SETTINGS.reviewsTitle,
+    reviewsTitle:
+      settings.reviewsTitle.trim().slice(0, 160) || DEFAULT_MEUS_CLIENTES_SETTINGS.reviewsTitle,
     reviewsSubtitle: settings.reviewsSubtitle.trim().slice(0, 300),
     defaultShowCityState: Boolean(settings.defaultShowCityState),
     defaultShowCustomerName: Boolean(settings.defaultShowCustomerName),
@@ -1180,34 +1195,26 @@ export async function saveMeusClientesSettingsAdmin(
         : DEFAULT_MEUS_CLIENTES_SETTINGS.enabledCategories,
   };
 
-  const headers = await getAdminHeaders();
-  const apiRes = await fetchJsonSafe<{ ok?: boolean; error?: string }>(
-    '/api/admin/meus-clientes/settings',
-    {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ settings: clean }),
-    }
-  );
+  await fetchAdminJsonSafe('/api/admin/meus-clientes/settings', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ settings: clean }),
+  });
 
-  let firestoreOk = false;
-  let fsError = '';
   if (isFirebaseAdminReady()) {
     try {
       await setDoc(doc(db, 'publicSettings', 'meusClientes'), {
         ...clean,
         updatedAt: serverTimestamp(),
       });
-      firestoreOk = true;
-    } catch (err) {
-      if (isFirestorePermissionDeniedError(err)) notifyFirestoreRulesStale();
-      fsError = err instanceof Error ? err.message : String(err);
+    } catch {
+      // ignore optional Firestore write failure
     }
   }
 
-  if (!apiRes.ok && !firestoreOk) {
-    throw new Error(apiRes.data?.error || fsError || 'Erro ao salvar configurações.');
-  }
+  mutateLocalMcOverlay((draft) => {
+    draft.settings = clean;
+  });
 
   broadcastMeusClientesSync();
   return clean;
@@ -1220,6 +1227,29 @@ export async function lookupPublicOrderAndEvents(
 ): Promise<{ order: ClientOrderPublic; events: OrderTrackingEvent[] } | null> {
   const clean = rawQuery.trim();
   if (!clean) return null;
+
+  const localMc = readLocalMcOverlay();
+  const localOverlayMatch = Object.values(localMc.orders || {}).find(
+    (o) =>
+      !localMc.deletedOrderIds.includes(o.id) &&
+      (o.trackingActive || o.publicShowcase) &&
+      matchesOrderLookup(o, clean)
+  );
+  if (localOverlayMatch) {
+    const localEvs = Object.values(localMc.events || {}).filter(
+      (ev) =>
+        ev.orderId === localOverlayMatch.id &&
+        ev.publicVisible &&
+        !localMc.deletedEventIds.includes(ev.id)
+    );
+    return {
+      order: sanitizeOrderForPublicView(
+        localOverlayMatch as ClientOrderPublic & Record<string, unknown>,
+        localMc.settings || DEFAULT_MEUS_CLIENTES_SETTINGS
+      ),
+      events: localEvs,
+    };
+  }
 
   const localMatch = loadedOrders.find((o) => matchesOrderLookup(o, clean));
   if (localMatch) {

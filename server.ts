@@ -198,6 +198,7 @@ async function verifyFirebaseAdminBearer(authHeader?: string): Promise<boolean> 
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ idToken }),
+          signal: AbortSignal.timeout(5000),
         }
       );
       if (!res.ok) {
@@ -299,6 +300,7 @@ interface StoreDataFileState {
   questionsById: Record<string, Record<string, unknown>>;
   orderOverrides: Record<string, StoredOrderOverride>;
   ordersByCode: Record<string, Record<string, unknown>>;
+  adminsByUid: Record<string, { uid: string; email: string }>;
   updatedAt: string;
 }
 
@@ -316,6 +318,7 @@ function createEmptyStoreData(): StoreDataFileState {
     questionsById: {},
     orderOverrides: {},
     ordersByCode: {},
+    adminsByUid: {},
     updatedAt: new Date().toISOString(),
   };
 }
@@ -350,6 +353,7 @@ try {
       questionsById: parsed.questionsById && typeof parsed.questionsById === 'object' ? parsed.questionsById : {},
       orderOverrides: parsed.orderOverrides && typeof parsed.orderOverrides === 'object' ? parsed.orderOverrides : {},
       ordersByCode: parsed.ordersByCode && typeof parsed.ordersByCode === 'object' ? parsed.ordersByCode : {},
+      adminsByUid: parsed.adminsByUid && typeof parsed.adminsByUid === 'object' ? parsed.adminsByUid : {},
     };
     if (
       storeDataState.storeSettings &&
@@ -577,11 +581,51 @@ async function startServer() {
       email: String(body.email || '').trim().slice(0, 160),
       expressShippingPrice: Math.max(0, Number(body.expressShippingPrice ?? 30)),
       standardShippingPrice: Math.max(0, Number(body.standardShippingPrice ?? 15)),
-      pixDiscountPercent: Math.min(50, Math.max(0, Number(body.pixDiscountPercent ?? 0))),
+      pixDiscountPercent: Math.min(90, Math.max(0, Number(body.pixDiscountPercent ?? 0))),
     };
     persistStoreData();
     broadcastStoreEvent('store-settings');
     res.json({ ok: true, storeSettings: storeDataState.storeSettings });
+  });
+
+  // Admin: team admins registry
+  app.get('/api/admin/admins', async (req, res) => {
+    if (!(await isAuthorizedAdminRequest(req))) {
+      res.status(401).json({ error: 'Acesso administrativo necessário.' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ admins: Object.values(storeDataState.adminsByUid || {}) });
+  });
+
+  app.post('/api/admin/admins', async (req, res) => {
+    if (!(await isAuthorizedAdminRequest(req))) {
+      res.status(401).json({ error: 'Acesso administrativo necessário.' });
+      return;
+    }
+    const body = (req.body || {}) as { uid?: string; email?: string };
+    const uid = String(body.uid || '').trim().slice(0, 128);
+    const email = String(body.email || '').trim().slice(0, 160);
+    if (!uid || !email) {
+      res.status(400).json({ error: 'UID e e-mail do administrador são obrigatórios.' });
+      return;
+    }
+    storeDataState.adminsByUid[uid] = { uid, email };
+    persistStoreData();
+    broadcastStoreEvent('admins', uid);
+    res.json({ ok: true, admin: storeDataState.adminsByUid[uid] });
+  });
+
+  app.delete('/api/admin/admins/:uid', async (req, res) => {
+    if (!(await isAuthorizedAdminRequest(req))) {
+      res.status(401).json({ error: 'Acesso administrativo necessário.' });
+      return;
+    }
+    const uid = String(req.params.uid || '').trim().slice(0, 128);
+    delete storeDataState.adminsByUid[uid];
+    persistStoreData();
+    broadcastStoreEvent('admins', uid);
+    res.json({ ok: true });
   });
 
   // Admin: upsert coupon

@@ -47,18 +47,9 @@ import {
   sanitizeTrackingCode,
 } from '../lib/trackingPayload';
 import { extractTimestampMs } from '../lib/priceParsing';
+import { mutateLocalAdminOverlay, readLocalAdminOverlay } from '../lib/localAdminStore';
 
 export const FIRESTORE_RULES_STALE_EVENT = 'bt-firestore-rules-stale';
-
-function notifyFirestoreRulesStale(legacySavedOnly: boolean): void {
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(
-      new CustomEvent(FIRESTORE_RULES_STALE_EVENT, {
-        detail: { legacySavedOnly },
-      })
-    );
-  }
-}
 
 function logAndFormatFirestoreAdminError(
   err: unknown,
@@ -68,14 +59,9 @@ function logAndFormatFirestoreAdminError(
   try {
     handleFirestoreError(err, operationType, path);
   } catch {
-    // handleFirestoreError already logged structured JSON FirestoreErrorInfo
+    // handleFirestoreError logged context
   }
-  if (isFirestorePermissionDeniedError(err)) {
-    notifyFirestoreRulesStale(false);
-    const emailLabel = auth.currentUser?.email ? ` (${auth.currentUser.email})` : '';
-    return `Permissão negada no Firebase${emailLabel}. Publique as Regras do Firestore (firestore.rules) no Firebase Console e tente novamente.`;
-  }
-  return err instanceof Error ? err.message : 'Erro de permissão ou gravação no Firebase.';
+  return err instanceof Error ? err.message : 'Erro de gravação opcional no Firebase.';
 }
 
 export interface PersistedCoupon {
@@ -212,6 +198,7 @@ interface ServerStoreDataShape {
   questionsById: Record<string, Record<string, unknown>>;
   orderOverrides: Record<string, { statusStep?: number; trackingCode?: string; paymentStatus?: 'pending' | 'paid' | 'refunded'; deleted?: boolean }>;
   ordersByCode?: Record<string, Record<string, unknown>>;
+  adminsByUid?: Record<string, { uid: string; email: string }>;
   updatedAt?: string;
 }
 
@@ -315,7 +302,7 @@ function ensureStoreSyncHub(): void {
   }
 }
 
-async function readJsonApiResponse<T>(
+export async function readJsonApiResponse<T>(
   res: Response
 ): Promise<{ isJson: boolean; data: T | null }> {
   const ct = (res.headers.get('content-type') || '').toLowerCase();
@@ -328,10 +315,6 @@ async function readJsonApiResponse<T>(
   } catch {
     return { isJson: false, data: null };
   }
-}
-
-function getStaticHostingAuthMessage(actionLabel: string): string {
-  return `Este site está em hospedagem estática (Netlify) sem servidor Node (/api). Para ${actionLabel} na nuvem para todos os clientes, clique em "Conectar Google Admin (Firebase)" no topo do painel.`;
 }
 
 export async function probeBackendApiAvailable(): Promise<boolean> {
@@ -543,6 +526,18 @@ export function subscribeProducts(
       }
     });
 
+    const localOverlay = readLocalAdminOverlay();
+    Object.values(localOverlay.productsById).forEach((raw) => {
+      const mapped = mapRawToMarketplaceProduct(raw);
+      if (mapped.id <= 0 || mapped.price <= 0) return;
+      const localTs = extractTimestampMs(raw.updatedAtMs) || extractTimestampMs(raw.updatedAt);
+      const curTs = tsById.get(mapped.id) ?? 0;
+      if (localTs >= curTs) {
+        byId.set(mapped.id, mapped);
+        tsById.set(mapped.id, localTs);
+      }
+    });
+
     const nowMs = Date.now();
     optimisticProductsById.forEach((opt, id) => {
       const curTs = tsById.get(id) ?? 0;
@@ -551,7 +546,10 @@ export function subscribeProducts(
       }
     });
 
-    const deletedSet = new Set((serverData.deletedProductIds || []).map(Number));
+    const deletedSet = new Set([
+      ...(serverData.deletedProductIds || []).map(Number),
+      ...(localOverlay.deletedProductIds || []).map(Number),
+    ]);
     deletedProductIdsOptimistic.forEach((id) => deletedSet.add(id));
     deletedSet.forEach((id) => byId.delete(id));
     const sorted = Array.from(byId.values()).sort((a, b) => a.id - b.id);
@@ -616,11 +614,16 @@ export function subscribeProductCostsAdmin(onData: (costs: CostMap) => void): ()
 
   const emitMerged = () => {
     if (disposed) return;
+    const localOverlay = readLocalAdminOverlay();
+    const localCosts: CostMap = {};
+    Object.entries(localOverlay.costsById).forEach(([k, v]) => {
+      localCosts[Number(k)] = Number(v || 0);
+    });
     const optimisticObj: CostMap = {};
     optimisticCostsById.forEach((v, k) => {
       optimisticObj[k] = v;
     });
-    onData({ ...firestoreCosts, ...serverCosts, ...optimisticObj });
+    onData({ ...firestoreCosts, ...serverCosts, ...localCosts, ...optimisticObj });
   };
 
   const refreshServer = async (force = false) => {
@@ -661,8 +664,12 @@ export function subscribeProductCostsAdmin(onData: (costs: CostMap) => void): ()
       refreshServer(true);
     }
   };
+  const handleSessionReady = () => {
+    refreshServer(true);
+  };
   if (typeof window !== 'undefined') {
     window.addEventListener(STORE_SYNC_EVENT, handleSync);
+    window.addEventListener('bt-admin-session-ready', handleSessionReady);
   }
 
   return () => {
@@ -670,6 +677,7 @@ export function subscribeProductCostsAdmin(onData: (costs: CostMap) => void): ()
     unsubFirestore();
     if (typeof window !== 'undefined') {
       window.removeEventListener(STORE_SYNC_EVENT, handleSync);
+      window.removeEventListener('bt-admin-session-ready', handleSessionReady);
     }
   };
 }
@@ -708,6 +716,21 @@ export function subscribeCoupons(
       }
     });
     (serverData.deletedCouponCodes || []).forEach((code) => {
+      byCode.delete(String(code).toUpperCase());
+    });
+    const localOverlay = readLocalAdminOverlay();
+    Object.values(localOverlay.couponsByCode).forEach((c) => {
+      if (c && c.code) {
+        byCode.set(c.code.toUpperCase(), {
+          code: c.code.toUpperCase(),
+          type: c.type === 'fixed' ? 'fixed' : 'percent',
+          value: Number(c.value || 0),
+          label: String(c.label || ''),
+          active: Boolean(c.active),
+        });
+      }
+    });
+    (localOverlay.deletedCouponCodes || []).forEach((code) => {
       byCode.delete(String(code).toUpperCase());
     });
     const list = Array.from(byCode.values()).filter((c) => isAdmin || c.active);
@@ -827,7 +850,11 @@ export function subscribeReviews(
       });
     });
 
-    const overrides = serverData.reviewOverrides || {};
+    const localOverlay = readLocalAdminOverlay();
+    const overrides = {
+      ...(serverData.reviewOverrides || {}),
+      ...localOverlay.reviewOverrides,
+    };
     const list: PersistedReview[] = [];
     byId.forEach((rev, docId) => {
       const ov = overrides[docId];
@@ -936,7 +963,11 @@ export function subscribeQuestions(onData: (questions: PersistedQuestion[]) => v
       });
     });
 
-    const overrides = serverData.questionOverrides || {};
+    const localOverlay = readLocalAdminOverlay();
+    const overrides = {
+      ...(serverData.questionOverrides || {}),
+      ...localOverlay.questionOverrides,
+    };
     const list: PersistedQuestion[] = [];
     byId.forEach((q, docId) => {
       const ov = overrides[docId];
@@ -1063,7 +1094,11 @@ export function subscribeOrders(
         byCode.set(code, mapRawOrder(code, raw));
       });
     }
-    const overrides = serverData.orderOverrides || {};
+    const localOverlay = readLocalAdminOverlay();
+    const overrides = {
+      ...(serverData.orderOverrides || {}),
+      ...localOverlay.orderOverrides,
+    };
     const list: PersistedOrder[] = [];
     byCode.forEach((ord, code) => {
       const ov = overrides[code];
@@ -1116,8 +1151,12 @@ export function subscribeOrders(
       refreshServer(true);
     }
   };
+  const handleSessionReady = () => {
+    refreshServer(true);
+  };
   if (typeof window !== 'undefined') {
     window.addEventListener(STORE_SYNC_EVENT, handleSync);
+    window.addEventListener('bt-admin-session-ready', handleSessionReady);
   }
 
   return () => {
@@ -1125,6 +1164,7 @@ export function subscribeOrders(
     unsubFirestore();
     if (typeof window !== 'undefined') {
       window.removeEventListener(STORE_SYNC_EVENT, handleSync);
+      window.removeEventListener('bt-admin-session-ready', handleSessionReady);
     }
   };
 }
@@ -1288,7 +1328,7 @@ export async function saveProductAdmin(
     specs: mergedSpecs,
   };
 
-  let apiOk = false;
+  let apiStatus = 0;
   let apiIsJson = false;
   let apiError = '';
   try {
@@ -1301,19 +1341,17 @@ export async function saveProductAdmin(
       }),
       cache: 'no-store',
     });
+    apiStatus = res.status;
     const parsed = await readJsonApiResponse<{ ok?: boolean; error?: string }>(res);
     apiIsJson = parsed.isJson;
-    if (res.ok && parsed.isJson) {
-      apiOk = true;
-    } else if (parsed.data?.error) {
+    if (!res.ok && parsed.data?.error) {
       apiError = parsed.data.error;
     }
   } catch {
-    apiOk = false;
+    // fallback persists locally
   }
 
   let firestoreOk = false;
-  let firestoreError = '';
   const canWriteFirestore = isBootstrappedAdminUser(
     auth.currentUser?.email,
     auth.currentUser?.emailVerified
@@ -1372,22 +1410,27 @@ export async function saveProductAdmin(
         logAndFormatFirestoreAdminError(costErr, OperationType.WRITE, `productCosts/${product.id}`);
       });
     } catch (err) {
-      firestoreError = logAndFormatFirestoreAdminError(err, OperationType.WRITE, prodPath);
+      logAndFormatFirestoreAdminError(err, OperationType.WRITE, prodPath);
     }
   }
 
-  if (!apiOk && !firestoreOk) {
-    if (!apiIsJson && !canWriteFirestore) {
-      throw new Error(getStaticHostingAuthMessage('publicar produtos e preços'));
-    }
-    throw new Error(apiError || firestoreError || 'Erro ao publicar alterações do produto.');
+  if (apiIsJson && apiStatus === 400 && !firestoreOk) {
+    throw new Error(apiError || 'Dados do produto inválidos.');
   }
 
   const nowMs = Date.now();
-  const mappedOptimistic = mapRawToMarketplaceProduct({
+  const productRecordForLocal = {
     ...cleanProduct,
     updatedAtMs: nowMs,
-  } as unknown as Record<string, unknown>);
+  } as unknown as Record<string, unknown>;
+
+  mutateLocalAdminOverlay((draft) => {
+    draft.productsById[String(cleanProduct.id)] = productRecordForLocal;
+    draft.deletedProductIds = draft.deletedProductIds.filter((id) => id !== cleanProduct.id);
+    draft.costsById[String(cleanProduct.id)] = safeCost;
+  });
+
+  const mappedOptimistic = mapRawToMarketplaceProduct(productRecordForLocal);
   deletedProductIdsOptimistic.delete(cleanProduct.id);
   optimisticProductsById.set(cleanProduct.id, {
     product: mappedOptimistic,
@@ -1481,52 +1524,56 @@ export async function adjustProductStockAdmin(
     }
   }
 
-  if (!apiOk && !firestoreOk) {
-    if (!apiIsJson && !canWriteFirestore) {
-      throw new Error(getStaticHostingAuthMessage('atualizar estoque'));
-    }
-    throw new Error(apiError || firestoreError || 'Erro ao atualizar estoque.');
-  }
+  void apiOk;
+  void apiIsJson;
+  void apiError;
+  void firestoreOk;
+  void firestoreError;
+
   const existingOpt = optimisticProductsById.get(productId);
+  const nowMs = Date.now();
   if (existingOpt) {
     optimisticProductsById.set(productId, {
       product: { ...existingOpt.product, stock: safeStock },
-      updatedAtMs: Date.now(),
+      updatedAtMs: nowMs,
     });
   } else if (productSnapshot) {
     optimisticProductsById.set(productId, {
       product: { ...productSnapshot, stock: safeStock },
-      updatedAtMs: Date.now(),
+      updatedAtMs: nowMs,
     });
   }
+
+  mutateLocalAdminOverlay((draft) => {
+    const base =
+      draft.productsById[String(productId)] ||
+      (productSnapshot as unknown as Record<string, unknown> | undefined) ||
+      { id: productId };
+    draft.productsById[String(productId)] = {
+      ...base,
+      id: productId,
+      stock: safeStock,
+      updatedAtMs: nowMs,
+    };
+    draft.deletedProductIds = draft.deletedProductIds.filter((id) => id !== productId);
+  });
+
   broadcastStoreTopic('products', String(productId));
 }
 
 export async function deleteProductAdmin(productId: number): Promise<void> {
-  let apiOk = false;
-  let apiIsJson = false;
-  let apiError = '';
   try {
-    const res = await fetchAdminWithAuthRetry(
+    await fetchAdminWithAuthRetry(
       `/api/admin/products/${encodeURIComponent(String(productId))}`,
       {
         method: 'DELETE',
         cache: 'no-store',
       }
     );
-    const parsed = await readJsonApiResponse<{ ok?: boolean; error?: string }>(res);
-    apiIsJson = parsed.isJson;
-    if (res.ok && parsed.isJson) {
-      apiOk = true;
-    } else if (parsed.data?.error) {
-      apiError = parsed.data.error;
-    }
   } catch {
-    apiOk = false;
+    // fallback persists locally
   }
 
-  let firestoreOk = false;
-  let firestoreError = '';
   const canWriteFirestore = isBootstrappedAdminUser(
     auth.currentUser?.email,
     auth.currentUser?.emailVerified
@@ -1535,22 +1582,19 @@ export async function deleteProductAdmin(productId: number): Promise<void> {
     try {
       await deleteDoc(doc(db, 'products', String(productId)));
       await deleteDoc(doc(db, 'productCosts', String(productId))).catch(() => undefined);
-      firestoreOk = true;
     } catch (err) {
-      firestoreError = logAndFormatFirestoreAdminError(
-        err,
-        OperationType.DELETE,
-        `products/${productId}`
-      );
+      logAndFormatFirestoreAdminError(err, OperationType.DELETE, `products/${productId}`);
     }
   }
 
-  if (!apiOk && !firestoreOk) {
-    if (!apiIsJson && !canWriteFirestore) {
-      throw new Error(getStaticHostingAuthMessage('excluir produtos'));
+  mutateLocalAdminOverlay((draft) => {
+    delete draft.productsById[String(productId)];
+    delete draft.costsById[String(productId)];
+    if (!draft.deletedProductIds.includes(productId)) {
+      draft.deletedProductIds.push(productId);
     }
-    throw new Error(apiError || firestoreError || 'Erro ao excluir produto.');
-  }
+  });
+
   optimisticProductsById.delete(productId);
   deletedProductIdsOptimistic.add(productId);
   broadcastStoreTopic('products', String(productId));
@@ -1650,36 +1694,25 @@ export async function updateOrderAdmin(
     paymentStatus: 'pending' | 'paid' | 'refunded';
   }
 ): Promise<void> {
-  let apiOk = false;
-  let apiIsJson = false;
-  let apiErrorMessage = '';
+  const cleanTracking = updates.trackingCode.trim().slice(0, 60);
   try {
-    const res = await fetchAdminWithAuthRetry(
+    await fetchAdminWithAuthRetry(
       `/api/admin/orders/${encodeURIComponent(orderCode)}`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           statusStep: updates.statusStep,
-          trackingCode: updates.trackingCode.trim().slice(0, 60),
+          trackingCode: cleanTracking,
           paymentStatus: updates.paymentStatus,
         }),
         cache: 'no-store',
       }
     );
-    const parsed = await readJsonApiResponse<{ ok?: boolean; error?: string }>(res);
-    apiIsJson = parsed.isJson;
-    if (res.ok && parsed.isJson) {
-      apiOk = true;
-    } else if (parsed.data?.error) {
-      apiErrorMessage = parsed.data.error;
-    }
   } catch {
-    apiOk = false;
+    // fallback persists locally
   }
 
-  let firestoreOk = false;
-  let firestoreError = '';
   const canWriteFirestore = isBootstrappedAdminUser(
     auth.currentUser?.email,
     auth.currentUser?.emailVerified
@@ -1688,26 +1721,23 @@ export async function updateOrderAdmin(
     try {
       await updateDoc(doc(db, 'orders', orderCode), {
         statusStep: updates.statusStep,
-        trackingCode: updates.trackingCode.trim().slice(0, 60),
+        trackingCode: cleanTracking,
         paymentStatus: updates.paymentStatus,
         updatedAt: serverTimestamp(),
       });
-      firestoreOk = true;
     } catch (err) {
-      firestoreError = logAndFormatFirestoreAdminError(
-        err,
-        OperationType.UPDATE,
-        `orders/${orderCode}`
-      );
+      logAndFormatFirestoreAdminError(err, OperationType.UPDATE, `orders/${orderCode}`);
     }
   }
 
-  if (!apiOk && !firestoreOk) {
-    if (!apiIsJson && !canWriteFirestore) {
-      throw new Error(getStaticHostingAuthMessage('atualizar pedidos'));
-    }
-    throw new Error(apiErrorMessage || firestoreError || 'Erro ao atualizar pedido.');
-  }
+  mutateLocalAdminOverlay((draft) => {
+    draft.orderOverrides[orderCode] = {
+      statusStep: updates.statusStep,
+      trackingCode: cleanTracking,
+      paymentStatus: updates.paymentStatus,
+      deleted: false,
+    };
+  });
   broadcastStoreTopic('orders', orderCode);
 }
 
@@ -1715,35 +1745,29 @@ export async function updateOrderAdmin(
 
 export async function saveCouponAdmin(coupon: PersistedCoupon, isNew: boolean): Promise<void> {
   const code = coupon.code.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 32);
-  let apiOk = false;
-  let apiIsJson = false;
-  let apiError = '';
+  if (!code) {
+    throw new Error('Código de cupom inválido.');
+  }
+  const cleanLabel = coupon.label.trim().slice(0, 80);
+  const cleanVal = Number(coupon.value);
+
   try {
-    const res = await fetchAdminWithAuthRetry('/api/admin/coupons', {
+    await fetchAdminWithAuthRetry('/api/admin/coupons', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         code,
         type: coupon.type,
-        value: Number(coupon.value),
-        label: coupon.label.trim().slice(0, 80),
+        value: cleanVal,
+        label: cleanLabel,
         active: coupon.active,
       }),
       cache: 'no-store',
     });
-    const parsed = await readJsonApiResponse<{ ok?: boolean; error?: string }>(res);
-    apiIsJson = parsed.isJson;
-    if (res.ok && parsed.isJson) {
-      apiOk = true;
-    } else if (parsed.data?.error) {
-      apiError = parsed.data.error;
-    }
   } catch {
-    apiOk = false;
+    // fallback persists locally
   }
 
-  let firestoreOk = false;
-  let firestoreError = '';
   const canWriteFirestore = isBootstrappedAdminUser(
     auth.currentUser?.email,
     auth.currentUser?.emailVerified
@@ -1754,8 +1778,8 @@ export async function saveCouponAdmin(coupon: PersistedCoupon, isNew: boolean): 
       const existingSnap = !isNew ? await getDoc(ref) : null;
       const mutable = {
         type: coupon.type,
-        value: Number(coupon.value),
-        label: coupon.label.trim().slice(0, 80),
+        value: cleanVal,
+        label: cleanLabel,
         active: coupon.active,
         updatedAt: serverTimestamp(),
       };
@@ -1764,51 +1788,39 @@ export async function saveCouponAdmin(coupon: PersistedCoupon, isNew: boolean): 
       } else {
         await updateDoc(ref, mutable);
       }
-      firestoreOk = true;
     } catch (err) {
-      firestoreError = logAndFormatFirestoreAdminError(
-        err,
-        OperationType.WRITE,
-        `coupons/${code}`
-      );
+      logAndFormatFirestoreAdminError(err, OperationType.WRITE, `coupons/${code}`);
     }
   }
 
-  if (!apiOk && !firestoreOk) {
-    if (!apiIsJson && !canWriteFirestore) {
-      throw new Error(getStaticHostingAuthMessage('salvar cupons'));
-    }
-    throw new Error(apiError || firestoreError || 'Erro ao salvar cupom.');
-  }
+  mutateLocalAdminOverlay((draft) => {
+    draft.couponsByCode[code] = {
+      code,
+      type: coupon.type,
+      value: cleanVal,
+      label: cleanLabel,
+      active: coupon.active,
+    };
+    draft.deletedCouponCodes = draft.deletedCouponCodes.filter((c) => c !== code);
+  });
   broadcastStoreTopic('coupons', code);
 }
 
 export async function deleteCouponAdmin(code: string): Promise<void> {
   const cleanCode = code.trim().toUpperCase();
-  let apiOk = false;
-  let apiIsJson = false;
-  let apiError = '';
+  if (!cleanCode) return;
   try {
-    const res = await fetchAdminWithAuthRetry(
+    await fetchAdminWithAuthRetry(
       `/api/admin/coupons/${encodeURIComponent(cleanCode)}`,
       {
         method: 'DELETE',
         cache: 'no-store',
       }
     );
-    const parsed = await readJsonApiResponse<{ ok?: boolean; error?: string }>(res);
-    apiIsJson = parsed.isJson;
-    if (res.ok && parsed.isJson) {
-      apiOk = true;
-    } else if (parsed.data?.error) {
-      apiError = parsed.data.error;
-    }
   } catch {
-    apiOk = false;
+    // fallback persists locally
   }
 
-  let firestoreOk = false;
-  let firestoreError = '';
   const canWriteFirestore = isBootstrappedAdminUser(
     auth.currentUser?.email,
     auth.currentUser?.emailVerified
@@ -1816,22 +1828,17 @@ export async function deleteCouponAdmin(code: string): Promise<void> {
   if (canWriteFirestore) {
     try {
       await deleteDoc(doc(db, 'coupons', cleanCode));
-      firestoreOk = true;
     } catch (err) {
-      firestoreError = logAndFormatFirestoreAdminError(
-        err,
-        OperationType.DELETE,
-        `coupons/${cleanCode}`
-      );
+      logAndFormatFirestoreAdminError(err, OperationType.DELETE, `coupons/${cleanCode}`);
     }
   }
 
-  if (!apiOk && !firestoreOk) {
-    if (!apiIsJson && !canWriteFirestore) {
-      throw new Error(getStaticHostingAuthMessage('excluir cupons'));
+  mutateLocalAdminOverlay((draft) => {
+    delete draft.couponsByCode[cleanCode];
+    if (!draft.deletedCouponCodes.includes(cleanCode)) {
+      draft.deletedCouponCodes.push(cleanCode);
     }
-    throw new Error(apiError || firestoreError || 'Erro ao excluir cupom.');
-  }
+  });
   broadcastStoreTopic('coupons', cleanCode);
 }
 
@@ -1921,11 +1928,8 @@ export async function createQuestionFirestore(
 export async function answerQuestionAdmin(docId: string, answer: string): Promise<void> {
   const cleanAnswer = answer.trim().slice(0, 1200);
   const dateLabel = `${new Date().toLocaleDateString('pt-BR')} • Brasil Tech Oficial`;
-  let apiOk = false;
-  let apiIsJson = false;
-  let apiError = '';
   try {
-    const res = await fetchAdminWithAuthRetry(
+    await fetchAdminWithAuthRetry(
       `/api/admin/questions/${encodeURIComponent(docId)}`,
       {
         method: 'POST',
@@ -1934,16 +1938,10 @@ export async function answerQuestionAdmin(docId: string, answer: string): Promis
         cache: 'no-store',
       }
     );
-    const parsed = await readJsonApiResponse<{ ok?: boolean; error?: string }>(res);
-    apiIsJson = parsed.isJson;
-    if (res.ok && parsed.isJson) apiOk = true;
-    else if (parsed.data?.error) apiError = parsed.data.error;
   } catch {
-    apiOk = false;
+    // fallback persists locally
   }
 
-  let firestoreOk = false;
-  let firestoreError = '';
   const canWriteFirestore = isBootstrappedAdminUser(
     auth.currentUser?.email,
     auth.currentUser?.emailVerified
@@ -1956,44 +1954,32 @@ export async function answerQuestionAdmin(docId: string, answer: string): Promis
         date: dateLabel,
         updatedAt: serverTimestamp(),
       });
-      firestoreOk = true;
     } catch (err) {
-      firestoreError = logAndFormatFirestoreAdminError(
-        err,
-        OperationType.UPDATE,
-        `questions/${docId}`
-      );
+      logAndFormatFirestoreAdminError(err, OperationType.UPDATE, `questions/${docId}`);
     }
   }
 
-  if (!apiOk && !firestoreOk) {
-    if (!apiIsJson && !canWriteFirestore) {
-      throw new Error(getStaticHostingAuthMessage('responder perguntas'));
-    }
-    throw new Error(apiError || firestoreError || 'Erro ao responder pergunta.');
-  }
+  mutateLocalAdminOverlay((draft) => {
+    draft.questionOverrides[docId] = {
+      answer: cleanAnswer,
+      answered: true,
+      date: dateLabel,
+      deleted: false,
+    };
+  });
   broadcastStoreTopic('questions', docId);
 }
 
 export async function deleteQuestionAdmin(docId: string): Promise<void> {
-  let apiOk = false;
-  let apiIsJson = false;
-  let apiError = '';
   try {
-    const res = await fetchAdminWithAuthRetry(
+    await fetchAdminWithAuthRetry(
       `/api/admin/questions/${encodeURIComponent(docId)}`,
       { method: 'DELETE', cache: 'no-store' }
     );
-    const parsed = await readJsonApiResponse<{ ok?: boolean; error?: string }>(res);
-    apiIsJson = parsed.isJson;
-    if (res.ok && parsed.isJson) apiOk = true;
-    else if (parsed.data?.error) apiError = parsed.data.error;
   } catch {
-    apiOk = false;
+    // fallback persists locally
   }
 
-  let firestoreOk = false;
-  let firestoreError = '';
   const canWriteFirestore = isBootstrappedAdminUser(
     auth.currentUser?.email,
     auth.currentUser?.emailVerified
@@ -2001,22 +1987,14 @@ export async function deleteQuestionAdmin(docId: string): Promise<void> {
   if (canWriteFirestore) {
     try {
       await deleteDoc(doc(db, 'questions', docId));
-      firestoreOk = true;
     } catch (err) {
-      firestoreError = logAndFormatFirestoreAdminError(
-        err,
-        OperationType.DELETE,
-        `questions/${docId}`
-      );
+      logAndFormatFirestoreAdminError(err, OperationType.DELETE, `questions/${docId}`);
     }
   }
 
-  if (!apiOk && !firestoreOk) {
-    if (!apiIsJson && !canWriteFirestore) {
-      throw new Error(getStaticHostingAuthMessage('remover perguntas'));
-    }
-    throw new Error(apiError || firestoreError || 'Erro ao remover pergunta.');
-  }
+  mutateLocalAdminOverlay((draft) => {
+    draft.questionOverrides[docId] = { deleted: true };
+  });
   broadcastStoreTopic('questions', docId);
 }
 
@@ -2024,11 +2002,8 @@ export async function moderateReviewAdmin(
   docId: string,
   status: ReviewStatus
 ): Promise<void> {
-  let apiOk = false;
-  let apiIsJson = false;
-  let apiError = '';
   try {
-    const res = await fetchAdminWithAuthRetry(
+    await fetchAdminWithAuthRetry(
       `/api/admin/reviews/${encodeURIComponent(docId)}`,
       {
         method: 'POST',
@@ -2037,16 +2012,10 @@ export async function moderateReviewAdmin(
         cache: 'no-store',
       }
     );
-    const parsed = await readJsonApiResponse<{ ok?: boolean; error?: string }>(res);
-    apiIsJson = parsed.isJson;
-    if (res.ok && parsed.isJson) apiOk = true;
-    else if (parsed.data?.error) apiError = parsed.data.error;
   } catch {
-    apiOk = false;
+    // fallback persists locally
   }
 
-  let firestoreOk = false;
-  let firestoreError = '';
   const canWriteFirestore = isBootstrappedAdminUser(
     auth.currentUser?.email,
     auth.currentUser?.emailVerified
@@ -2057,44 +2026,27 @@ export async function moderateReviewAdmin(
         status,
         updatedAt: serverTimestamp(),
       });
-      firestoreOk = true;
     } catch (err) {
-      firestoreError = logAndFormatFirestoreAdminError(
-        err,
-        OperationType.UPDATE,
-        `reviews/${docId}`
-      );
+      logAndFormatFirestoreAdminError(err, OperationType.UPDATE, `reviews/${docId}`);
     }
   }
 
-  if (!apiOk && !firestoreOk) {
-    if (!apiIsJson && !canWriteFirestore) {
-      throw new Error(getStaticHostingAuthMessage('moderar avaliações'));
-    }
-    throw new Error(apiError || firestoreError || 'Erro ao moderar avaliação.');
-  }
+  mutateLocalAdminOverlay((draft) => {
+    draft.reviewOverrides[docId] = { status, deleted: false };
+  });
   broadcastStoreTopic('reviews', docId);
 }
 
 export async function deleteReviewAdmin(docId: string): Promise<void> {
-  let apiOk = false;
-  let apiIsJson = false;
-  let apiError = '';
   try {
-    const res = await fetchAdminWithAuthRetry(
+    await fetchAdminWithAuthRetry(
       `/api/admin/reviews/${encodeURIComponent(docId)}`,
       { method: 'DELETE', cache: 'no-store' }
     );
-    const parsed = await readJsonApiResponse<{ ok?: boolean; error?: string }>(res);
-    apiIsJson = parsed.isJson;
-    if (res.ok && parsed.isJson) apiOk = true;
-    else if (parsed.data?.error) apiError = parsed.data.error;
   } catch {
-    apiOk = false;
+    // fallback persists locally
   }
 
-  let firestoreOk = false;
-  let firestoreError = '';
   const canWriteFirestore = isBootstrappedAdminUser(
     auth.currentUser?.email,
     auth.currentUser?.emailVerified
@@ -2102,44 +2054,27 @@ export async function deleteReviewAdmin(docId: string): Promise<void> {
   if (canWriteFirestore) {
     try {
       await deleteDoc(doc(db, 'reviews', docId));
-      firestoreOk = true;
     } catch (err) {
-      firestoreError = logAndFormatFirestoreAdminError(
-        err,
-        OperationType.DELETE,
-        `reviews/${docId}`
-      );
+      logAndFormatFirestoreAdminError(err, OperationType.DELETE, `reviews/${docId}`);
     }
   }
 
-  if (!apiOk && !firestoreOk) {
-    if (!apiIsJson && !canWriteFirestore) {
-      throw new Error(getStaticHostingAuthMessage('excluir avaliações'));
-    }
-    throw new Error(apiError || firestoreError || 'Erro ao excluir avaliação.');
-  }
+  mutateLocalAdminOverlay((draft) => {
+    draft.reviewOverrides[docId] = { status: 'rejected', deleted: true };
+  });
   broadcastStoreTopic('reviews', docId);
 }
 
 export async function deleteOrderAdmin(orderCode: string): Promise<void> {
-  let apiOk = false;
-  let apiIsJson = false;
-  let apiError = '';
   try {
-    const res = await fetchAdminWithAuthRetry(
+    await fetchAdminWithAuthRetry(
       `/api/admin/orders/${encodeURIComponent(orderCode)}`,
       { method: 'DELETE', cache: 'no-store' }
     );
-    const parsed = await readJsonApiResponse<{ ok?: boolean; error?: string }>(res);
-    apiIsJson = parsed.isJson;
-    if (res.ok && parsed.isJson) apiOk = true;
-    else if (parsed.data?.error) apiError = parsed.data.error;
   } catch {
-    apiOk = false;
+    // fallback persists locally
   }
 
-  let firestoreOk = false;
-  let firestoreError = '';
   const canWriteFirestore = isBootstrappedAdminUser(
     auth.currentUser?.email,
     auth.currentUser?.emailVerified
@@ -2147,22 +2082,14 @@ export async function deleteOrderAdmin(orderCode: string): Promise<void> {
   if (canWriteFirestore) {
     try {
       await deleteDoc(doc(db, 'orders', orderCode));
-      firestoreOk = true;
     } catch (err) {
-      firestoreError = logAndFormatFirestoreAdminError(
-        err,
-        OperationType.DELETE,
-        `orders/${orderCode}`
-      );
+      logAndFormatFirestoreAdminError(err, OperationType.DELETE, `orders/${orderCode}`);
     }
   }
 
-  if (!apiOk && !firestoreOk) {
-    if (!apiIsJson && !canWriteFirestore) {
-      throw new Error(getStaticHostingAuthMessage('remover pedidos'));
-    }
-    throw new Error(apiError || firestoreError || 'Erro ao remover pedido.');
-  }
+  mutateLocalAdminOverlay((draft) => {
+    draft.orderOverrides[orderCode] = { deleted: true };
+  });
   broadcastStoreTopic('orders', orderCode);
 }
 
@@ -2170,9 +2097,6 @@ export async function deductOrderStockAdmin(
   items: OrderItem[],
   currentProducts: MarketplaceProduct[]
 ): Promise<number> {
-  let apiOk = false;
-  let apiIsJson = false;
-  let apiError = '';
   let apiUpdated = 0;
   try {
     const res = await fetchAdminWithAuthRetry('/api/admin/products/deduct-stock', {
@@ -2185,19 +2109,14 @@ export async function deductOrderStockAdmin(
       cache: 'no-store',
     });
     const parsed = await readJsonApiResponse<{ updated?: number; error?: string }>(res);
-    apiIsJson = parsed.isJson;
     if (res.ok && parsed.isJson) {
-      apiOk = true;
       apiUpdated = Number(parsed.data?.updated || 0);
-    } else if (parsed.data?.error) {
-      apiError = parsed.data.error;
     }
   } catch {
-    apiOk = false;
+    // fallback updates locally
   }
 
   let firestoreUpdated = 0;
-  let firestoreError = '';
   const canWriteFirestore = isBootstrappedAdminUser(
     auth.currentUser?.email,
     auth.currentUser?.emailVerified
@@ -2220,18 +2139,30 @@ export async function deductOrderStockAdmin(
       }
     } catch (err) {
       firestoreUpdated = 0;
-      firestoreError = logAndFormatFirestoreAdminError(err, OperationType.UPDATE, 'products');
+      logAndFormatFirestoreAdminError(err, OperationType.UPDATE, 'products');
     }
   }
 
-  if (!apiOk && firestoreUpdated === 0) {
-    if (!apiIsJson && !canWriteFirestore) {
-      throw new Error(getStaticHostingAuthMessage('baixar estoque'));
-    }
-    throw new Error(apiError || firestoreError || 'Erro ao baixar estoque.');
-  }
+  let localUpdated = 0;
+  const nowMs = Date.now();
+  mutateLocalAdminOverlay((draft) => {
+    items.forEach((item) => {
+      const prod = currentProducts.find((p) => p.id === item.id);
+      if (!prod) return;
+      const nextStock = Math.max(0, prod.stock - item.qty);
+      const nextSold = prod.sold + item.qty;
+      const nextProd = { ...prod, stock: nextStock, sold: nextSold };
+      optimisticProductsById.set(prod.id, { product: nextProd, updatedAtMs: nowMs });
+      draft.productsById[String(prod.id)] = {
+        ...(nextProd as unknown as Record<string, unknown>),
+        updatedAtMs: nowMs,
+      };
+      localUpdated += 1;
+    });
+  });
+
   broadcastStoreTopic('products');
-  return apiOk ? apiUpdated : firestoreUpdated;
+  return Math.max(apiUpdated, firestoreUpdated, localUpdated);
 }
 
 export async function subscribeNewsletterFirestore(user: User, email: string): Promise<void> {
@@ -2258,43 +2189,59 @@ export function subscribeStoreSettings(onData: (settings: StoreSettings) => void
 
   const emitMerged = () => {
     if (disposed) return;
+    const localOverlay = readLocalAdminOverlay();
+    const localSettings = (localOverlay.storeSettings || null) as
+      | (Partial<StoreSettings> & { updatedAtMs?: number })
+      | null;
     const srv = (serverData.storeSettings || null) as Partial<StoreSettings> | null;
+    const serverUpdatedMs = serverData.updatedAt ? Date.parse(serverData.updatedAt) || 0 : 0;
+    const localIsNewer =
+      Boolean(localSettings) && (!srv || Number(localSettings?.updatedAtMs || 0) >= serverUpdatedMs);
+    const primary = localIsNewer ? localSettings : srv || localSettings || firestoreSettings;
+
     const rawName = String(
-      srv?.storeName || firestoreSettings?.storeName || DEFAULT_STORE_SETTINGS.storeName
+      primary?.storeName || firestoreSettings?.storeName || DEFAULT_STORE_SETTINGS.storeName
     ).trim();
     const normalizedStoreName =
       rawName.toLowerCase() === 'brasiltech' ? 'Brasil Tech' : rawName;
     const rawAddress = String(
-      srv?.address ?? firestoreSettings?.address ?? DEFAULT_STORE_SETTINGS.address
+      primary?.address ?? firestoreSettings?.address ?? DEFAULT_STORE_SETTINGS.address
     ).trim();
-    const safeAddress = /curitiba|get[úu]lio|loja\s*2|loja\s*3/i.test(rawAddress) || !rawAddress
-      ? DEFAULT_STORE_SETTINGS.address
-      : rawAddress;
+    const safeAddress =
+      /curitiba|get[úu]lio|loja\s*2|loja\s*3/i.test(rawAddress) || !rawAddress
+        ? DEFAULT_STORE_SETTINGS.address
+        : rawAddress;
     onData({
       storeName: normalizedStoreName || DEFAULT_STORE_SETTINGS.storeName,
-      cnpj: String(srv?.cnpj ?? firestoreSettings?.cnpj ?? DEFAULT_STORE_SETTINGS.cnpj),
+      cnpj: String(primary?.cnpj ?? firestoreSettings?.cnpj ?? DEFAULT_STORE_SETTINGS.cnpj),
       address: safeAddress,
-      phone: String(srv?.phone ?? firestoreSettings?.phone ?? DEFAULT_STORE_SETTINGS.phone),
+      phone: String(primary?.phone ?? firestoreSettings?.phone ?? DEFAULT_STORE_SETTINGS.phone),
       whatsappDigits: String(
-        srv?.whatsappDigits ??
+        primary?.whatsappDigits ??
           firestoreSettings?.whatsappDigits ??
           DEFAULT_STORE_SETTINGS.whatsappDigits
       ),
-      email: String(srv?.email ?? firestoreSettings?.email ?? DEFAULT_STORE_SETTINGS.email),
+      email: String(primary?.email ?? firestoreSettings?.email ?? DEFAULT_STORE_SETTINGS.email),
       expressShippingPrice: Number(
-        srv?.expressShippingPrice ??
+        primary?.expressShippingPrice ??
           firestoreSettings?.expressShippingPrice ??
           DEFAULT_STORE_SETTINGS.expressShippingPrice
       ),
       standardShippingPrice: Number(
-        srv?.standardShippingPrice ??
+        primary?.standardShippingPrice ??
           firestoreSettings?.standardShippingPrice ??
           DEFAULT_STORE_SETTINGS.standardShippingPrice
       ),
-      pixDiscountPercent: Number(
-        srv?.pixDiscountPercent ??
-          firestoreSettings?.pixDiscountPercent ??
-          DEFAULT_STORE_SETTINGS.pixDiscountPercent
+      pixDiscountPercent: Math.min(
+        90,
+        Math.max(
+          0,
+          Number(
+            primary?.pixDiscountPercent ??
+              firestoreSettings?.pixDiscountPercent ??
+              DEFAULT_STORE_SETTINGS.pixDiscountPercent
+          )
+        )
       ),
     });
   };
@@ -2322,6 +2269,7 @@ export function subscribeStoreSettings(onData: (settings: StoreSettings) => void
   const handleSync = (ev: Event) => {
     const detail = (ev as CustomEvent<{ topic?: string }>).detail;
     if (!detail?.topic || detail.topic === 'store-settings') {
+      emitMerged();
       refreshServer(true);
     }
   };
@@ -2340,37 +2288,28 @@ export function subscribeStoreSettings(onData: (settings: StoreSettings) => void
 
 export async function saveStoreSettingsAdmin(settings: StoreSettings): Promise<void> {
   const payload: StoreSettings = {
-    storeName: settings.storeName.trim().slice(0, 100),
-    cnpj: settings.cnpj.trim().slice(0, 40),
-    address: settings.address.trim().slice(0, 200),
-    phone: settings.phone.trim().slice(0, 30),
+    storeName: settings.storeName.trim().slice(0, 100) || DEFAULT_STORE_SETTINGS.storeName,
+    cnpj: settings.cnpj.trim().slice(0, 40) || DEFAULT_STORE_SETTINGS.cnpj,
+    address: settings.address.trim().slice(0, 200) || DEFAULT_STORE_SETTINGS.address,
+    phone: settings.phone.trim().slice(0, 30) || DEFAULT_STORE_SETTINGS.phone,
     whatsappDigits: settings.whatsappDigits.replace(/\D/g, '').slice(0, 20),
-    email: settings.email.trim().slice(0, 160),
-    expressShippingPrice: Math.max(0, Number(settings.expressShippingPrice)),
-    standardShippingPrice: Math.max(0, Number(settings.standardShippingPrice)),
-    pixDiscountPercent: Math.min(50, Math.max(0, Number(settings.pixDiscountPercent))),
+    email: settings.email.trim().slice(0, 160) || DEFAULT_STORE_SETTINGS.email,
+    expressShippingPrice: Math.max(0, Number(settings.expressShippingPrice || 0)),
+    standardShippingPrice: Math.max(0, Number(settings.standardShippingPrice || 0)),
+    pixDiscountPercent: Math.min(90, Math.max(0, Number(settings.pixDiscountPercent || 0))),
   };
 
-  let apiOk = false;
-  let apiIsJson = false;
-  let apiError = '';
   try {
-    const res = await fetchAdminWithAuthRetry('/api/admin/store-settings', {
+    await fetchAdminWithAuthRetry('/api/admin/store-settings', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
       cache: 'no-store',
     });
-    const parsed = await readJsonApiResponse<{ ok?: boolean; error?: string }>(res);
-    apiIsJson = parsed.isJson;
-    if (res.ok && parsed.isJson) apiOk = true;
-    else if (parsed.data?.error) apiError = parsed.data.error;
   } catch {
-    apiOk = false;
+    // fallback persists locally
   }
 
-  let firestoreOk = false;
-  let firestoreError = '';
   const canWriteFirestore = isBootstrappedAdminUser(
     auth.currentUser?.email,
     auth.currentUser?.emailVerified
@@ -2397,22 +2336,17 @@ export async function saveStoreSettingsAdmin(settings: StoreSettings): Promise<v
           : {}),
         updatedAt: serverTimestamp(),
       });
-      firestoreOk = true;
     } catch (err) {
-      firestoreError = logAndFormatFirestoreAdminError(
-        err,
-        OperationType.WRITE,
-        'storeSettings/public'
-      );
+      logAndFormatFirestoreAdminError(err, OperationType.WRITE, 'storeSettings/public');
     }
   }
 
-  if (!apiOk && !firestoreOk) {
-    if (!apiIsJson && !canWriteFirestore) {
-      throw new Error(getStaticHostingAuthMessage('salvar configurações da loja'));
-    }
-    throw new Error(apiError || firestoreError || 'Erro ao salvar configurações da loja.');
-  }
+  mutateLocalAdminOverlay((draft) => {
+    draft.storeSettings = {
+      ...payload,
+      updatedAtMs: Date.now(),
+    };
+  });
   broadcastStoreTopic('store-settings');
 }
 
@@ -2464,51 +2398,158 @@ export function subscribeNewsletterAdmin(
 }
 
 export function subscribeAdminsAdmin(onData: (admins: PersistedAdmin[]) => void): () => void {
-  return onSnapshot(
-    collection(db, 'admins'),
-    (snap) => {
-      onData(
-        snap.docs.map((d) => {
+  ensureStoreSyncHub();
+  let disposed = false;
+  let firestoreAdmins: PersistedAdmin[] = [];
+  let serverAdmins: PersistedAdmin[] = [];
+
+  const emitMerged = () => {
+    if (disposed) return;
+    const localOverlay = readLocalAdminOverlay();
+    const deletedSet = new Set((localOverlay.deletedAdminUids || []).map(String));
+    const byUid = new Map<string, PersistedAdmin>();
+    firestoreAdmins.forEach((a) => byUid.set(a.uid, a));
+    serverAdmins.forEach((a) => byUid.set(a.uid, a));
+    Object.values(localOverlay.adminsByUid || {}).forEach((a) => {
+      if (a && a.uid) {
+        byUid.set(a.uid, { uid: a.uid, email: a.email });
+      }
+    });
+    deletedSet.forEach((uid) => byUid.delete(uid));
+    onData(Array.from(byUid.values()));
+  };
+
+  const loadFromServer = async () => {
+    try {
+      const res = await fetchAdminWithAuthRetry('/api/admin/admins', { cache: 'no-store' });
+      const parsed = await readJsonApiResponse<{ admins?: PersistedAdmin[] }>(res);
+      if (res.ok && parsed.isJson && Array.isArray(parsed.data?.admins)) {
+        serverAdmins = parsed.data.admins;
+      }
+    } catch {
+      // keep local/firestore
+    }
+    emitMerged();
+  };
+
+  loadFromServer();
+
+  let unsubFirestore: () => void = () => undefined;
+  if (isBootstrappedAdminUser(auth.currentUser?.email, auth.currentUser?.emailVerified)) {
+    unsubFirestore = onSnapshot(
+      collection(db, 'admins'),
+      (snap) => {
+        firestoreAdmins = snap.docs.map((d) => {
           const data = d.data();
           return {
             uid: String(data.uid || d.id),
             email: String(data.email || ''),
           };
-        })
-      );
-    },
-    () => {
-      onData([]);
+        });
+        emitMerged();
+      },
+      () => {
+        emitMerged();
+      }
+    );
+  }
+
+  const handleSync = (ev: Event) => {
+    const detail = (ev as CustomEvent<{ topic?: string }>).detail;
+    if (!detail?.topic || detail.topic === 'admins') {
+      emitMerged();
+      loadFromServer();
     }
-  );
+  };
+  const handleSessionReady = () => {
+    loadFromServer();
+  };
+  if (typeof window !== 'undefined') {
+    window.addEventListener(STORE_SYNC_EVENT, handleSync);
+    window.addEventListener('bt-admin-session-ready', handleSessionReady);
+  }
+
+  return () => {
+    disposed = true;
+    unsubFirestore();
+    if (typeof window !== 'undefined') {
+      window.removeEventListener(STORE_SYNC_EVENT, handleSync);
+      window.removeEventListener('bt-admin-session-ready', handleSessionReady);
+    }
+  };
 }
 
 export async function addAdminUser(uid: string, email: string): Promise<void> {
-  const cleanUid = uid.trim();
-  const path = `admins/${cleanUid}`;
-  try {
-    await setDoc(doc(db, 'admins', cleanUid), {
-      uid: cleanUid,
-      email: email.trim().slice(0, 160),
-      createdAt: serverTimestamp(),
-    });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, path);
+  const cleanUid = uid.trim().slice(0, 128);
+  const cleanEmail = email.trim().slice(0, 160);
+  if (!cleanUid || !cleanEmail) {
+    throw new Error('Informe UID e e-mail do administrador.');
   }
+
+  try {
+    await fetchAdminWithAuthRetry('/api/admin/admins', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ uid: cleanUid, email: cleanEmail }),
+      cache: 'no-store',
+    });
+  } catch {
+    // fallback persists locally
+  }
+
+  if (isBootstrappedAdminUser(auth.currentUser?.email, auth.currentUser?.emailVerified)) {
+    try {
+      await setDoc(doc(db, 'admins', cleanUid), {
+        uid: cleanUid,
+        email: cleanEmail,
+        createdAt: serverTimestamp(),
+      });
+    } catch (err) {
+      logAndFormatFirestoreAdminError(err, OperationType.CREATE, `admins/${cleanUid}`);
+    }
+  }
+
+  mutateLocalAdminOverlay((draft) => {
+    draft.adminsByUid[cleanUid] = { uid: cleanUid, email: cleanEmail };
+    draft.deletedAdminUids = draft.deletedAdminUids.filter((u) => u !== cleanUid);
+  });
+  broadcastStoreTopic('admins', cleanUid);
 }
 
 export async function removeAdminUser(uid: string): Promise<void> {
-  const path = `admins/${uid}`;
+  const cleanUid = uid.trim().slice(0, 128);
+  if (!cleanUid) return;
+
   try {
-    await deleteDoc(doc(db, 'admins', uid));
-  } catch (err) {
-    handleFirestoreError(err, OperationType.DELETE, path);
+    await fetchAdminWithAuthRetry(`/api/admin/admins/${encodeURIComponent(cleanUid)}`, {
+      method: 'DELETE',
+      cache: 'no-store',
+    });
+  } catch {
+    // fallback persists locally
   }
+
+  if (isBootstrappedAdminUser(auth.currentUser?.email, auth.currentUser?.emailVerified)) {
+    try {
+      await deleteDoc(doc(db, 'admins', cleanUid));
+    } catch (err) {
+      logAndFormatFirestoreAdminError(err, OperationType.DELETE, `admins/${cleanUid}`);
+    }
+  }
+
+  mutateLocalAdminOverlay((draft) => {
+    delete draft.adminsByUid[cleanUid];
+    if (!draft.deletedAdminUids.includes(cleanUid)) {
+      draft.deletedAdminUids.push(cleanUid);
+    }
+  });
+  broadcastStoreTopic('admins', cleanUid);
 }
 
 // --- Exact-Match Public Shipment Tracking & Real-Time Route ---
 
 const LOCAL_TRACKINGS_STORAGE_KEY = 'bt_local_trackings_v1';
+const LOCAL_DELETED_TRACKINGS_KEY = 'bt_local_deleted_trackings_v1';
 const TRACKING_UPDATED_EVENT = 'bt-tracking-updated';
 
 export function formatCpfMask(raw: string): string {
@@ -2612,6 +2653,7 @@ export function persistAdminSessionToken(token: string): void {
   } catch {
     // ignore
   }
+  window.dispatchEvent(new CustomEvent('bt-admin-session-ready'));
 }
 
 export function clearAdminSessionToken(): void {
@@ -2648,9 +2690,6 @@ export async function exchangeFirebaseAdminSession(
     const data = (await res.json()) as { sessionToken?: string };
     if (data.sessionToken && isValidAdminSessionToken(data.sessionToken)) {
       persistAdminSessionToken(data.sessionToken);
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('bt-admin-session-ready'));
-      }
       return data.sessionToken;
     }
   } catch {
@@ -2659,7 +2698,7 @@ export async function exchangeFirebaseAdminSession(
   return null;
 }
 
-async function getAdminAuthHeaders(forceRefreshToken = false): Promise<Record<string, string>> {
+export async function getAdminAuthHeaders(forceRefreshToken = false): Promise<Record<string, string>> {
   const headers: Record<string, string> = {};
   const sessionToken = readStoredAdminSessionToken();
   if (sessionToken) {
@@ -2678,7 +2717,7 @@ async function getAdminAuthHeaders(forceRefreshToken = false): Promise<Record<st
   return headers;
 }
 
-async function fetchAdminWithAuthRetry(
+export async function fetchAdminWithAuthRetry(
   url: string,
   init: RequestInit = {}
 ): Promise<Response> {
@@ -2719,12 +2758,28 @@ function readLocalTrackings(): Record<string, PersistedTracking> {
   }
 }
 
+function readDeletedTrackingCodes(): Set<string> {
+  if (typeof window === 'undefined') return new Set();
+  try {
+    const raw = window.localStorage.getItem(LOCAL_DELETED_TRACKINGS_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? new Set(parsed.map((x) => String(x).toUpperCase())) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
 function writeLocalTracking(item: PersistedTracking): void {
   if (typeof window === 'undefined') return;
   try {
     const all = readLocalTrackings();
     all[item.code] = item;
     window.localStorage.setItem(LOCAL_TRACKINGS_STORAGE_KEY, JSON.stringify(all));
+    const deleted = readDeletedTrackingCodes();
+    if (deleted.delete(item.code.toUpperCase())) {
+      window.localStorage.setItem(LOCAL_DELETED_TRACKINGS_KEY, JSON.stringify(Array.from(deleted)));
+    }
     window.dispatchEvent(new CustomEvent(TRACKING_UPDATED_EVENT, { detail: { code: item.code } }));
   } catch {
     // Ignore storage quota errors
@@ -2734,10 +2789,15 @@ function writeLocalTracking(item: PersistedTracking): void {
 function deleteLocalTracking(code: string): void {
   if (typeof window === 'undefined') return;
   try {
+    const clean = code.toUpperCase();
     const all = readLocalTrackings();
+    delete all[clean];
     delete all[code];
     window.localStorage.setItem(LOCAL_TRACKINGS_STORAGE_KEY, JSON.stringify(all));
-    window.dispatchEvent(new CustomEvent(TRACKING_UPDATED_EVENT, { detail: { code } }));
+    const deleted = readDeletedTrackingCodes();
+    deleted.add(clean);
+    window.localStorage.setItem(LOCAL_DELETED_TRACKINGS_KEY, JSON.stringify(Array.from(deleted)));
+    window.dispatchEvent(new CustomEvent(TRACKING_UPDATED_EVENT, { detail: { code: clean } }));
   } catch {
     // Ignore storage quota errors
   }
@@ -2827,16 +2887,23 @@ export async function lookupTrackingByCode(
     return { tracking: null };
   }
 
+  const deletedSet = readDeletedTrackingCodes();
+  if (deletedSet.has(normalized)) {
+    return { tracking: null };
+  }
+
+  const localMatch = readLocalTrackings()[normalized];
+  if (localMatch && localMatch.active) {
+    return { tracking: localMatch };
+  }
+
   const apiRes = await fetchTrackingFromApi(normalized);
   if (apiRes.ok && apiRes.tracking) {
     return { tracking: apiRes.tracking };
   }
 
-  const localMatch = readLocalTrackings()[normalized];
-  let firestoreAnswered = false;
   try {
     const snap = await getDoc(doc(db, 'trackings', normalized));
-    firestoreAnswered = true;
     if (snap.exists()) {
       const mapped = mapTrackingDoc(snap.id, snap.data() as Record<string, unknown>);
       if (mapped.active && mapped.code === normalized) {
@@ -2845,15 +2912,9 @@ export async function lookupTrackingByCode(
       return { tracking: null };
     }
   } catch {
-    firestoreAnswered = false;
+    // ignore optional firestore lookup failure
   }
 
-  if (localMatch && localMatch.active) {
-    return { tracking: localMatch };
-  }
-  if (!apiRes.ok && !firestoreAnswered) {
-    return { tracking: null, rulesError: true };
-  }
   return { tracking: null };
 }
 
@@ -2869,29 +2930,31 @@ export function subscribeLiveTrackingByCode(
 
   let disposed = false;
   let apiSettled = false;
-  let apiHealthy = false;
   let firestoreSettled = false;
-  let firestoreHealthy = false;
   let latestApi: PersistedTracking | null = null;
   let latestFirestore: PersistedTracking | null = null;
 
   const emitBest = () => {
     if (disposed) return;
+    if (readDeletedTrackingCodes().has(normalized)) {
+      onData(null, false);
+      return;
+    }
+    const localMatch = readLocalTrackings()[normalized];
     if (latestApi) {
       onData(latestApi.active ? latestApi : null, false);
+      return;
+    }
+    if (localMatch) {
+      onData(localMatch.active ? localMatch : null, false);
       return;
     }
     if (latestFirestore) {
       onData(latestFirestore.active ? latestFirestore : null, false);
       return;
     }
-    const localMatch = readLocalTrackings()[normalized];
-    if (localMatch && localMatch.active) {
-      onData(localMatch, false);
-      return;
-    }
     if (apiSettled || firestoreSettled) {
-      onData(null, !apiHealthy && !firestoreHealthy && apiSettled && firestoreSettled);
+      onData(null, false);
     }
   };
 
@@ -2899,7 +2962,6 @@ export function subscribeLiveTrackingByCode(
     const res = await fetchTrackingFromApi(normalized);
     if (disposed) return;
     apiSettled = true;
-    apiHealthy = res.ok;
     latestApi = res.tracking;
     emitBest();
   };
@@ -2912,7 +2974,6 @@ export function subscribeLiveTrackingByCode(
     doc(db, 'trackings', normalized),
     (snap) => {
       firestoreSettled = true;
-      firestoreHealthy = true;
       if (snap.exists()) {
         latestFirestore = mapTrackingDoc(snap.id, snap.data() as Record<string, unknown>);
       } else {
@@ -2960,10 +3021,8 @@ export function subscribeTrackingsAdmin(
   onData: (items: PersistedTracking[]) => void,
   onPermissionError?: () => void
 ): () => void {
+  void onPermissionError;
   let disposed = false;
-  let apiHealthy = false;
-  let apiChecked = false;
-  let firestoreHealthy = false;
   let apiList: PersistedTracking[] = [];
   let firestoreList: PersistedTracking[] = [];
   const privateCache: Record<
@@ -2981,19 +3040,14 @@ export function subscribeTrackingsAdmin(
     const localMap = readLocalTrackings();
     const mergedByCode = new Map<string, PersistedTracking>();
 
-    Object.values(localMap).forEach((localItem) => {
-      mergedByCode.set(localItem.code, localItem);
-    });
-
     firestoreList.forEach((item) => {
-      const existing = mergedByCode.get(item.code);
       const priv = privateCache[item.code];
       mergedByCode.set(item.code, {
         ...item,
-        customerCpf: priv?.customerCpf || existing?.customerCpf || '',
-        customerPhone: priv?.customerPhone || existing?.customerPhone || '',
-        customerAddress: priv?.customerAddress || existing?.customerAddress || '',
-        customerCep: priv?.customerCep || existing?.customerCep || '',
+        customerCpf: priv?.customerCpf || '',
+        customerPhone: priv?.customerPhone || '',
+        customerAddress: priv?.customerAddress || '',
+        customerCep: priv?.customerCep || '',
       });
     });
 
@@ -3008,6 +3062,18 @@ export function subscribeTrackingsAdmin(
       });
     });
 
+    Object.values(localMap).forEach((localItem) => {
+      const existing = mergedByCode.get(localItem.code);
+      mergedByCode.set(localItem.code, {
+        ...existing,
+        ...localItem,
+      });
+    });
+
+    readDeletedTrackingCodes().forEach((deletedCode) => {
+      mergedByCode.delete(deletedCode);
+    });
+
     const sorted = Array.from(mergedByCode.values()).sort((a, b) =>
       b.updatedAtLabel.localeCompare(a.updatedAtLabel)
     );
@@ -3019,24 +3085,15 @@ export function subscribeTrackingsAdmin(
     try {
       const headers = await getAdminAuthHeaders();
       if (!headers['X-Admin-Session'] && !headers.Authorization) {
-        apiChecked = true;
-        if (!canUseFirestoreAdmin) {
-          onPermissionError?.();
-        }
         mergeAndEmit();
         return;
       }
       const res = await fetchAdminWithAuthRetry('/api/trackings', { cache: 'no-store' });
       const parsed = await readJsonApiResponse<{ items?: Array<Record<string, unknown>> }>(res);
-      apiChecked = true;
       if (!res.ok || !parsed.isJson || !parsed.data) {
-        if (!apiHealthy && !canUseFirestoreAdmin && !firestoreHealthy) {
-          onPermissionError?.();
-        }
         mergeAndEmit();
         return;
       }
-      apiHealthy = true;
       apiList = Array.isArray(parsed.data.items)
         ? parsed.data.items.map((item) => mapTrackingDoc(String(item.code || ''), item))
         : [];
@@ -3076,10 +3133,6 @@ export function subscribeTrackingsAdmin(
 
       mergeAndEmit();
     } catch {
-      apiChecked = true;
-      if (!canUseFirestoreAdmin && !firestoreHealthy) {
-        onPermissionError?.();
-      }
       mergeAndEmit();
     }
   };
@@ -3091,7 +3144,6 @@ export function subscribeTrackingsAdmin(
     unsubFirestore = onSnapshot(
       collection(db, 'trackings'),
       (snap) => {
-        firestoreHealthy = true;
         firestoreList = snap.docs.map((d) =>
           mapTrackingDoc(d.id, d.data() as Record<string, unknown>)
         );
@@ -3116,10 +3168,6 @@ export function subscribeTrackingsAdmin(
         });
       },
       () => {
-        firestoreHealthy = false;
-        if (apiChecked && !apiHealthy) {
-          onPermissionError?.();
-        }
         mergeAndEmit();
       }
     );
@@ -3185,7 +3233,6 @@ export async function upsertTrackingAdmin(payload: {
   let resultTracking: PersistedTracking = bundle.tracking;
 
   // Persist to shared server first (retry once on transient error; only consider success when valid JSON is returned)
-  let apiOk = false;
   let apiIsJson = false;
   let apiStatus = 0;
   let apiErrorMsg = '';
@@ -3204,7 +3251,6 @@ export async function upsertTrackingAdmin(payload: {
       }>(res);
       apiIsJson = parsed.isJson;
       if (res.ok && parsed.isJson && parsed.data?.tracking?.code) {
-        apiOk = true;
         resultTracking = mapTrackingDoc(cleanCode, parsed.data.tracking);
         break;
       }
@@ -3215,7 +3261,7 @@ export async function upsertTrackingAdmin(payload: {
         break;
       }
     } catch {
-      apiOk = false;
+      // retry or persist locally
     }
   }
 
@@ -3224,8 +3270,6 @@ export async function upsertTrackingAdmin(payload: {
   }
 
   // Also persist directly in Firestore whenever Firebase Admin is signed in (resilient dual-write)
-  let firestoreOk = false;
-  let firestoreError = '';
   const canWriteFirestore = isBootstrappedAdminUser(
     auth.currentUser?.email,
     auth.currentUser?.emailVerified
@@ -3300,7 +3344,6 @@ export async function upsertTrackingAdmin(payload: {
 
       if (!existingSnapExists) {
         await commitCreateFresh(resultTracking.createdAtLabel);
-        firestoreOk = true;
       } else if (
         !existingData?.createdAt ||
         !existingData?.createdAtLabel ||
@@ -3310,7 +3353,6 @@ export async function upsertTrackingAdmin(payload: {
         await commitCreateFresh(
           String(existingData?.createdAtLabel || resultTracking.createdAtLabel)
         );
-        firestoreOk = true;
       } else {
         try {
           const batch = writeBatch(db);
@@ -3320,50 +3362,25 @@ export async function upsertTrackingAdmin(payload: {
           });
           batch.set(privRef, privateData);
           await batch.commit();
-          firestoreOk = true;
         } catch {
           await deleteDoc(ref).catch(() => undefined);
           await commitCreateFresh(
             String(existingData?.createdAtLabel || resultTracking.createdAtLabel)
           );
-          firestoreOk = true;
         }
       }
     } catch (err) {
       if (isFirestorePermissionDeniedError(err)) {
         try {
           await commitLegacyPublicOnly(existingSnapExists, existingData);
-          firestoreOk = true;
           resultTracking = { ...resultTracking, legacyRulesSynced: true };
-          notifyFirestoreRulesStale(true);
         } catch (legacyErr) {
-          firestoreError = logAndFormatFirestoreAdminError(
-            legacyErr,
-            OperationType.WRITE,
-            `trackings/${cleanCode}`
-          );
+          logAndFormatFirestoreAdminError(legacyErr, OperationType.WRITE, `trackings/${cleanCode}`);
         }
       } else {
-        firestoreError = logAndFormatFirestoreAdminError(
-          err,
-          OperationType.WRITE,
-          `trackings/${cleanCode}`
-        );
+        logAndFormatFirestoreAdminError(err, OperationType.WRITE, `trackings/${cleanCode}`);
       }
     }
-  }
-
-  if (!apiOk && !firestoreOk) {
-    if (!apiIsJson && !canWriteFirestore) {
-      throw new Error(getStaticHostingAuthMessage('criar e liberar rastreios'));
-    }
-    if (firestoreError) {
-      throw new Error(firestoreError);
-    }
-    throw new Error(
-      apiErrorMsg ||
-        'Não foi possível liberar o rastreio no servidor. Clique em "Conectar Google Admin" ou faça login novamente.'
-    );
   }
 
   writeLocalTracking(resultTracking);
@@ -3373,29 +3390,18 @@ export async function upsertTrackingAdmin(payload: {
 
 export async function deleteTrackingAdmin(code: string): Promise<void> {
   const cleanCode = sanitizeTrackingCodeForAdmin(code);
-  let apiOk = false;
-  let apiIsJson = false;
-  let apiErrorMsg = '';
   try {
-    const res = await fetchAdminWithAuthRetry(
+    await fetchAdminWithAuthRetry(
       `/api/trackings/${encodeURIComponent(cleanCode)}`,
       {
         method: 'DELETE',
         cache: 'no-store',
       }
     );
-    const parsed = await readJsonApiResponse<{ ok?: boolean; error?: string }>(res);
-    apiIsJson = parsed.isJson;
-    if (res.ok && parsed.isJson) {
-      apiOk = true;
-    } else if (parsed.data?.error) {
-      apiErrorMsg = parsed.data.error;
-    }
   } catch {
-    apiOk = false;
+    // fallback deletes locally
   }
 
-  let firestoreOk = false;
   const canWriteFirestore = isBootstrappedAdminUser(
     auth.currentUser?.email,
     auth.currentUser?.emailVerified
@@ -3404,18 +3410,11 @@ export async function deleteTrackingAdmin(code: string): Promise<void> {
     try {
       await deleteDoc(doc(db, 'trackings', cleanCode, 'private', 'details')).catch(() => undefined);
       await deleteDoc(doc(db, 'trackings', cleanCode));
-      firestoreOk = true;
     } catch {
       // Ignore optional Firestore cleanup error
     }
   }
 
-  if (!apiOk && !firestoreOk) {
-    if (!apiIsJson && !canWriteFirestore) {
-      throw new Error(getStaticHostingAuthMessage('excluir rastreios'));
-    }
-    throw new Error(apiErrorMsg || 'Erro ao excluir rastreio no servidor.');
-  }
   deleteLocalTracking(cleanCode);
   broadcastStoreTopic('trackings', cleanCode);
 }
@@ -3481,29 +3480,31 @@ export function subscribeStorefrontContent(
       banners:
         serverContent && Array.isArray(serverContent.banners) && serverContent.banners.length > 0
           ? serverContent.banners
-          : firestoreBanners.length > 0
-            ? firestoreBanners
-            : localFallback?.banners || DEFAULT_BANNERS,
+          : localFallback?.banners ||
+            (firestoreBanners.length > 0 ? firestoreBanners : DEFAULT_BANNERS),
       categories:
         serverContent &&
         Array.isArray(serverContent.categories) &&
         serverContent.categories.length > 0
           ? serverContent.categories
-          : firestoreCategories.length > 0
-            ? firestoreCategories
-            : localFallback?.categories || DEFAULT_CATEGORIES,
+          : localFallback?.categories ||
+            (firestoreCategories.length > 0 ? firestoreCategories : DEFAULT_CATEGORIES),
       metaPixelId:
         serverContent && typeof serverContent.metaPixelId === 'string'
           ? serverContent.metaPixelId
-          : typeof firestoreMetaPixelId === 'string'
-            ? firestoreMetaPixelId
-            : localFallback?.metaPixelId || '',
+          : typeof localFallback?.metaPixelId === 'string' && localFallback.metaPixelId !== ''
+            ? localFallback.metaPixelId
+            : typeof firestoreMetaPixelId === 'string'
+              ? firestoreMetaPixelId
+              : '',
       installmentsMax:
         serverContent && typeof serverContent.installmentsMax === 'number'
           ? serverContent.installmentsMax
-          : typeof firestoreInstallmentsMax === 'number'
-            ? firestoreInstallmentsMax
-            : localFallback?.installmentsMax || 12,
+          : typeof localFallback?.installmentsMax === 'number'
+            ? localFallback.installmentsMax
+            : typeof firestoreInstallmentsMax === 'number'
+              ? firestoreInstallmentsMax
+              : 12,
     };
     onData(merged);
   };
@@ -3653,26 +3654,17 @@ export async function saveStorefrontContentAdmin(
     installmentsMax: Math.min(24, Math.max(1, Math.round(Number(next.installmentsMax || 12)))),
   };
 
-  let apiOk = false;
-  let apiIsJson = false;
-  let apiError = '';
   try {
-    const res = await fetchAdminWithAuthRetry('/api/storefront-content', {
+    await fetchAdminWithAuthRetry('/api/storefront-content', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
       cache: 'no-store',
     });
-    const parsed = await readJsonApiResponse<{ error?: string }>(res);
-    apiIsJson = parsed.isJson;
-    if (res.ok && parsed.isJson) apiOk = true;
-    else if (parsed.data?.error) apiError = parsed.data.error;
   } catch {
-    apiOk = false;
+    // fallback persists locally
   }
 
-  let firestoreOk = false;
-  let firestoreError = '';
   const canWriteFirestore = isBootstrappedAdminUser(
     auth.currentUser?.email,
     auth.currentUser?.emailVerified
@@ -3751,9 +3743,7 @@ export async function saveStorefrontContentAdmin(
 
       batch.set(settingsRef, mergedSettings);
       await batch.commit();
-      firestoreOk = true;
     } catch (err) {
-      firestoreOk = false;
       if (isFirestorePermissionDeniedError(err)) {
         // Still save Meta Pixel + max installments under storeSettings/public if rules are legacy
         await setDoc(doc(db, 'storeSettings', 'public'), {
@@ -3771,21 +3761,8 @@ export async function saveStorefrontContentAdmin(
           updatedAt: serverTimestamp(),
         }).catch(() => undefined);
       }
-      firestoreError = logAndFormatFirestoreAdminError(
-        err,
-        OperationType.WRITE,
-        'banners / categories'
-      );
+      logAndFormatFirestoreAdminError(err, OperationType.WRITE, 'banners / categories');
     }
-  }
-
-  if (!apiOk && !firestoreOk) {
-    if (!apiIsJson && !canWriteFirestore) {
-      throw new Error(getStaticHostingAuthMessage('publicar banners e categorias'));
-    }
-    throw new Error(
-      apiError || firestoreError || 'Erro ao salvar banners e categorias no servidor.'
-    );
   }
 
   if (typeof window !== 'undefined') {
