@@ -221,6 +221,7 @@ export function AdminDashboard({
   const [tOrderTotal, setTOrderTotal] = useState('1899');
   const [tWeightKg, setTWeightKg] = useState('1.4');
   const [tShipping, setTShipping] = useState('Correios SEDEX • Brasil Tech Express');
+  const [tEstimatedDelivery, setTEstimatedDelivery] = useState('');
   const [tStep, setTStep] = useState<number>(2);
   const [tNote, setTNote] = useState<string>(TRACKING_STAGE_DESCRIPTIONS[2]);
   const [tActive, setTActive] = useState<boolean>(true);
@@ -241,6 +242,7 @@ export function AdminDashboard({
         statusStep: number;
         statusNote: string;
         shippingLabel: string;
+        estimatedDelivery: string;
         originCityState: string;
         destinationCityState: string;
         currentLocation: string;
@@ -817,6 +819,7 @@ export function AdminDashboard({
     setTOrderTotal(String(item.orderTotal || 1899));
     setTWeightKg(String(item.weightKg || 1.2));
     setTShipping(item.shippingLabel);
+    setTEstimatedDelivery(item.estimatedDelivery || '');
     setTStep(item.statusStep);
     setTNote(item.statusNote);
     setTActive(item.active);
@@ -831,6 +834,7 @@ export function AdminDashboard({
         statusStep: saved.statusStep,
         statusNote: saved.statusNote,
         shippingLabel: saved.shippingLabel,
+        estimatedDelivery: saved.estimatedDelivery || '',
         originCityState: saved.originCityState || 'São Paulo - SP',
         destinationCityState: saved.destinationCityState || saved.cityState,
         currentLocation: saved.currentLocation || saved.originCityState || 'São Paulo - SP',
@@ -919,6 +923,7 @@ export function AdminDashboard({
         orderTotal: Math.max(0, parseBrDecimalInput(tOrderTotal, 0)),
         weightKg: Math.max(0.1, parseBrDecimalInput(tWeightKg, 1.2)),
         shippingLabel: tShipping.trim() || 'Correios SEDEX • Brasil Tech Express',
+        estimatedDelivery: tEstimatedDelivery.trim(),
         statusStep: tStep,
         statusNote:
           tNote.trim() || TRACKING_STAGE_DESCRIPTIONS[tStep] || STATUS_LABELS[tStep] || 'Pedido em logística',
@@ -2366,14 +2371,24 @@ export function AdminDashboard({
                   </label>
                 </div>
 
-                <label>
-                  Observação detalhada para o cliente
-                  <input
-                    placeholder="Ex: Objeto postado no Centro Logístico em direção ao destino"
-                    value={tNote}
-                    onChange={(e) => setTNote(e.target.value)}
-                  />
-                </label>
+                <div className="form-grid-2">
+                  <label>
+                    Prazo / Previsão de entrega (opcional)
+                    <input
+                      placeholder="Ex: Amanhã (02/12/2026)"
+                      value={tEstimatedDelivery}
+                      onChange={(e) => setTEstimatedDelivery(e.target.value)}
+                    />
+                  </label>
+                  <label>
+                    Observação detalhada para o cliente
+                    <input
+                      placeholder="Ex: Objeto postado no Centro Logístico em direção ao destino"
+                      value={tNote}
+                      onChange={(e) => setTNote(e.target.value)}
+                    />
+                  </label>
+                </div>
 
                 <label className="admin-check-row">
                   <input
@@ -2502,6 +2517,7 @@ export function AdminDashboard({
                       statusStep: item.statusStep,
                       statusNote: item.statusNote,
                       shippingLabel: item.shippingLabel,
+                      estimatedDelivery: item.estimatedDelivery || '',
                       originCityState: item.originCityState || 'São Paulo - SP',
                       destinationCityState: item.destinationCityState || item.cityState,
                       currentLocation:
@@ -2516,6 +2532,7 @@ export function AdminDashboard({
                       statusStep: draft.statusStep,
                       statusNote: draft.statusNote,
                       shippingLabel: draft.shippingLabel,
+                      estimatedDelivery: draft.estimatedDelivery,
                       originCityState: draft.originCityState,
                       destinationCityState: draft.destinationCityState,
                       cityState: draft.destinationCityState,
@@ -2657,6 +2674,19 @@ export function AdminDashboard({
                               ))}
                             </select>
                           </label>
+                          <label>
+                            Prazo de entrega
+                            <input
+                              placeholder="Ex: Amanhã (02/12/2026)"
+                              value={draft.estimatedDelivery}
+                              onChange={(e) =>
+                                setTrackingDrafts((prev) => ({
+                                  ...prev,
+                                  [item.code]: { ...draft, estimatedDelivery: e.target.value },
+                                }))
+                              }
+                            />
+                          </label>
                           <label className="span-2">
                             Observação da entrega
                             <input
@@ -2772,6 +2802,7 @@ export function AdminDashboard({
                                       draft.shippingLabel.trim() ||
                                       item.shippingLabel ||
                                       'Correios SEDEX • Brasil Tech Express',
+                                    estimatedDelivery: draft.estimatedDelivery.trim(),
                                     statusStep: draft.statusStep,
                                     statusNote: draft.statusNote,
                                     active: draft.active,

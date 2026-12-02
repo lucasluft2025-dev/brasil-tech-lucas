@@ -18,6 +18,7 @@ interface LiveTrackingMapProps {
   statusStep: number;
   trackingCode?: string;
   shippingLabel?: string;
+  estimatedDelivery?: string;
   createdAtLabel?: string;
   updatedAtLabel?: string;
   compact?: boolean;
@@ -56,6 +57,7 @@ export const LiveTrackingMap: React.FC<LiveTrackingMapProps> = ({
   statusStep,
   trackingCode,
   shippingLabel,
+  estimatedDelivery,
   createdAtLabel,
   updatedAtLabel,
   compact = false,
@@ -253,7 +255,7 @@ export const LiveTrackingMap: React.FC<LiveTrackingMapProps> = ({
         </div>
       </div>
 
-      <div className="live-map-stats-strip">
+      <div className={`live-map-stats-strip ${estimatedDelivery ? 'has-eta' : ''}`}>
         <div className="live-stat-item">
           <span className="live-stat-label">Localização Atual</span>
           <strong className="live-stat-value">{activeLocationText}</strong>
@@ -272,6 +274,12 @@ export const LiveTrackingMap: React.FC<LiveTrackingMapProps> = ({
               : `~${geometry.remainingKm} km de ${geometry.totalKm} km`}
           </strong>
         </div>
+        {estimatedDelivery && (
+          <div className="live-stat-item">
+            <span className="live-stat-label">Prazo de Entrega</span>
+            <strong className="live-stat-value">{estimatedDelivery}</strong>
+          </div>
+        )}
       </div>
 
       <div className="live-map-canvas-wrap">

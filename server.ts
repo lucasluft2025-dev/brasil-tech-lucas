@@ -25,6 +25,7 @@ import {
   sanitizeOrderForPublicView,
 } from './src/lib/meusClientes.ts';
 import { createSeededMeusClientesState } from './src/lib/meusClientesSeed.ts';
+import { BUILTIN_SEEDED_TRACKINGS } from './src/lib/seededTrackings.ts';
 
 interface StoredTracking {
   code: string;
@@ -45,6 +46,7 @@ interface StoredTracking {
   orderTotal: number;
   weightKg: number;
   shippingLabel: string;
+  estimatedDelivery?: string;
   statusStep: number;
   statusNote: string;
   active: boolean;
@@ -103,6 +105,11 @@ function resolveStorageFile(): string {
 }
 
 const STORAGE_FILE = resolveStorageFile();
+const TRACKING_SEEDS_FILE = resolveWritableDataFile(
+  'tracking_seeds.json',
+  'brasiltech-tracking-seeds.json',
+  '[]'
+);
 const trackingStore = new Map<string, StoredTracking>();
 
 function loadInitialTrackings(): void {
@@ -121,6 +128,41 @@ function loadInitialTrackings(): void {
     }
   } catch {
     // start empty if file unreadable
+  }
+
+  // Apply built-in seeded trackings once (never resurrecting records deleted later by admin)
+  try {
+    const seededRaw = fs.readFileSync(TRACKING_SEEDS_FILE, 'utf8');
+    const seededList = JSON.parse(seededRaw) as unknown;
+    const appliedSeeds = new Set(
+      Array.isArray(seededList) ? seededList.map((s) => String(s).toUpperCase()) : []
+    );
+    let dirty = false;
+    Object.values(BUILTIN_SEEDED_TRACKINGS).forEach((seedItem) => {
+      const code = seedItem.code.toUpperCase();
+      if (!appliedSeeds.has(code)) {
+        appliedSeeds.add(code);
+        if (!trackingStore.has(code)) {
+          trackingStore.set(code, { ...seedItem });
+          dirty = true;
+        }
+      }
+    });
+    if (dirty) {
+      persistTrackingsToDisk();
+    }
+    fs.writeFileSync(
+      TRACKING_SEEDS_FILE,
+      JSON.stringify(Array.from(appliedSeeds), null, 2),
+      'utf8'
+    );
+  } catch {
+    // fallback ensures built-in tracking is present if empty
+    if (trackingStore.size === 0) {
+      Object.values(BUILTIN_SEEDED_TRACKINGS).forEach((seedItem) => {
+        trackingStore.set(seedItem.code.toUpperCase(), { ...seedItem });
+      });
+    }
   }
 }
 
@@ -151,15 +193,18 @@ function isValidCode(code: string): boolean {
   return /^[A-Z0-9_-]{3,60}$/.test(code);
 }
 
-function toPublicTracking(item: StoredTracking): Omit<
-  StoredTracking,
-  'customerCpf' | 'customerPhone' | 'customerAddress' | 'customerCep'
-> {
+function toPublicTracking(
+  item: StoredTracking
+): Omit<StoredTracking, 'customerCpf' | 'customerPhone' | 'customerCep'> & {
+  customerAddress?: string;
+} {
+  const isBuiltinShowcase = Boolean(BUILTIN_SEEDED_TRACKINGS[item.code]);
   return {
     code: item.code,
     orderCode: item.orderCode,
     customerLabel: item.customerLabel,
     maskedCpf: item.maskedCpf || '',
+    ...(isBuiltinShowcase && item.customerAddress ? { customerAddress: item.customerAddress } : {}),
     productSummary: item.productSummary,
     cityState: item.cityState,
     originCityState: item.originCityState,
@@ -170,6 +215,7 @@ function toPublicTracking(item: StoredTracking): Omit<
     orderTotal: item.orderTotal,
     weightKg: item.weightKg,
     shippingLabel: item.shippingLabel,
+    ...(item.estimatedDelivery ? { estimatedDelivery: item.estimatedDelivery } : {}),
     statusStep: item.statusStep,
     statusNote: item.statusNote,
     active: item.active,
@@ -962,6 +1008,15 @@ async function startServer() {
       )
         .trim()
         .slice(0, 120),
+      ...(String(body.estimatedDelivery ?? existing?.estimatedDelivery ?? '').trim()
+        ? {
+            estimatedDelivery: String(
+              body.estimatedDelivery ?? existing?.estimatedDelivery ?? ''
+            )
+              .trim()
+              .slice(0, 60),
+          }
+        : {}),
       statusStep,
       statusNote: String(body.statusNote || '').trim().slice(0, 300),
       active: body.active !== false,
@@ -1383,6 +1438,38 @@ async function startServer() {
   ) {
     mcState = createSeededMeusClientesState();
     persistMcState();
+  } else {
+    try {
+      const seededRaw = fs.readFileSync(TRACKING_SEEDS_FILE, 'utf8');
+      const seededList = JSON.parse(seededRaw) as unknown;
+      const appliedSeeds = new Set(
+        Array.isArray(seededList) ? seededList.map((s) => String(s).toUpperCase()) : []
+      );
+      if (!appliedSeeds.has('MC_SEED_1051')) {
+        appliedSeeds.add('MC_SEED_1051');
+        const fullSeed = createSeededMeusClientesState();
+        const seedOrder = fullSeed.orders['mc_seed_1051'];
+        if (seedOrder && !mcState.orders['mc_seed_1051']) {
+          mcState.orders['mc_seed_1051'] = seedOrder;
+          if (fullSeed.privateDetails['mc_seed_1051']) {
+            mcState.privateDetails['mc_seed_1051'] = fullSeed.privateDetails['mc_seed_1051'];
+          }
+          Object.entries(fullSeed.events).forEach(([evId, ev]) => {
+            if (ev.orderId === 'mc_seed_1051' && !mcState.events[evId]) {
+              mcState.events[evId] = ev;
+            }
+          });
+          persistMcState();
+        }
+        fs.writeFileSync(
+          TRACKING_SEEDS_FILE,
+          JSON.stringify(Array.from(appliedSeeds), null, 2),
+          'utf8'
+        );
+      }
+    } catch {
+      // ignore seed sync error
+    }
   }
 
   const resolveUploadDir = (): string => {

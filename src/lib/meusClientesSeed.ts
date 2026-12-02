@@ -332,6 +332,41 @@ const SEED_ORDER_SPECS: OrderSeedSpec[] = [
       13: { location: 'Recife - PE', description: 'Entregue ao destinatário com controles e cabos testados.', date: '21/11/2026', time: '14:05' },
     },
   },
+  {
+    id: 'mc_seed_1051',
+    orderCode: 'BT-93596',
+    productId: 7,
+    productName: 'Xbox Series S 512GB SSD',
+    productImage: '/src/assets/ref/products/xbox-series-s.png',
+    category: 'Xbox',
+    customerFullName: 'Cliente Brasil Tech',
+    cityState: 'Mãe do Céu - SP',
+    statusCategory: 'em_transito',
+    recordedStagesUpTo: 9,
+    trackingCode: 'ABX935969AR',
+    carrierName: 'Brasil Tech Express',
+    officialTrackingUrl: '',
+    purchasedAt: '01/12/2026',
+    postedAt: '01/12/2026',
+    estimatedDelivery: '02/12/2026 (Amanhã)',
+    deliveredAt: '',
+    reviewToken: 'rev_seed_1051_m2n4p6',
+    reviewSubmitted: false,
+    orderTotal: 900,
+    createdAtMs: BASE_MS + 950000,
+    stageNotes: {
+      1: { location: 'Central Online Brasil Tech', description: 'Pedido Xbox Series S registrado.', date: '01/12/2026', time: '09:40' },
+      7: { location: 'Santo André - SP', description: 'Pedido despachado de Santo André - SP às 10h30.', date: '01/12/2026', time: '10:30' },
+      8: { location: 'Santo André - SP', description: 'Objeto coletado às 10h30 em Santo André - SP para entrega expressa.', date: '01/12/2026', time: '10:30' },
+      9: {
+        location: 'Saiu de Santo André - SP (10h30)',
+        description:
+          'Saiu de Santo André - SP às 10h30 com destino a Rua Santa Lúcia, nº 200, Mãe do Céu - SP. Prazo de entrega: Amanhã (02/12/2026).',
+        date: '01/12/2026',
+        time: '10:30',
+      },
+    },
+  },
 ];
 
 function buildSeededDataset(): SeededMeusClientesDataset {

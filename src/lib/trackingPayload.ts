@@ -16,6 +16,7 @@ export interface TrackingWriteInput {
   orderTotal?: number;
   weightKg?: number;
   shippingLabel: string;
+  estimatedDelivery?: string;
   statusStep: number;
   statusNote: string;
   active: boolean;
@@ -40,6 +41,7 @@ export interface NormalizedTrackingData {
   orderTotal: number;
   weightKg: number;
   shippingLabel: string;
+  estimatedDelivery?: string;
   statusStep: number;
   statusNote: string;
   active: boolean;
@@ -220,6 +222,8 @@ export function buildTrackingWriteBundle(
   const statusNote = payload.statusNote.trim().slice(0, 300);
   const active = Boolean(payload.active);
 
+  const estimatedDelivery = (payload.estimatedDelivery || '').trim().slice(0, 60);
+
   const tracking: NormalizedTrackingData = {
     code: cleanCode,
     orderCode,
@@ -239,6 +243,7 @@ export function buildTrackingWriteBundle(
     orderTotal,
     weightKg,
     shippingLabel: safeShippingLabel,
+    ...(estimatedDelivery ? { estimatedDelivery } : {}),
     statusStep,
     statusNote,
     active,

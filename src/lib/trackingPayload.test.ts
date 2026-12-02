@@ -4,6 +4,8 @@ import {
   buildTrackingWriteBundle,
   isFirestorePermissionDeniedError,
 } from './trackingPayload';
+import { BUILTIN_SEEDED_TRACKINGS } from './seededTrackings';
+import { haversineKm, resolveBrazilLocationSync } from '../services/brazilGeo';
 
 test('buildTrackingWriteBundle enforces firestore.rules field sizes, bounds, and zero-PII legacy subset', () => {
   const bundle = buildTrackingWriteBundle(
@@ -72,4 +74,22 @@ test('isFirestorePermissionDeniedError identifies Firebase permission errors cle
     true
   );
   assert.equal(isFirestorePermissionDeniedError(new Error('network timeout')), false);
+});
+
+test('builtin ABX935969AR tracking contains requested Xbox Series S, Santo André 10h30 departure, Rua Santa Lúcia nº 200 Mãe do Céu - SP destination, and tomorrow delivery', () => {
+  const item = BUILTIN_SEEDED_TRACKINGS.ABX935969AR;
+  assert.ok(item);
+  assert.equal(item.code, 'ABX935969AR');
+  assert.equal(item.active, true);
+  assert.match(item.productSummary, /Xbox Series S/i);
+  assert.equal(item.originCityState, 'Santo André - SP');
+  assert.equal(item.destinationCityState, 'Mãe do Céu - SP');
+  assert.equal(item.customerAddress, 'Rua Santa Lúcia, nº 200');
+  assert.match(item.statusNote, /10h30/);
+  assert.match(item.estimatedDelivery || '', /Amanhã/i);
+
+  const origin = resolveBrazilLocationSync(item.originCityState);
+  const dest = resolveBrazilLocationSync(item.destinationCityState);
+  assert.notEqual(origin.lat, dest.lat);
+  assert.ok(haversineKm(origin, dest) >= 12);
 });

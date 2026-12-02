@@ -48,8 +48,7 @@ import {
 } from '../lib/trackingPayload';
 import { extractTimestampMs } from '../lib/priceParsing';
 import { mutateLocalAdminOverlay, readLocalAdminOverlay } from '../lib/localAdminStore';
-
-export const FIRESTORE_RULES_STALE_EVENT = 'bt-firestore-rules-stale';
+import { BUILTIN_SEEDED_TRACKINGS } from '../lib/seededTrackings';
 
 function logAndFormatFirestoreAdminError(
   err: unknown,
@@ -175,6 +174,7 @@ export interface PersistedTracking {
   orderTotal: number;
   weightKg: number;
   shippingLabel: string;
+  estimatedDelivery?: string;
   statusStep: number;
   statusNote: string;
   active: boolean;
@@ -2841,6 +2841,7 @@ function mapTrackingDoc(id: string, data: Record<string, unknown>): PersistedTra
     orderTotal: Number(data.orderTotal || 0),
     weightKg: Number(data.weightKg || 1.2),
     shippingLabel: String(data.shippingLabel || ''),
+    ...(data.estimatedDelivery ? { estimatedDelivery: String(data.estimatedDelivery) } : {}),
     statusStep,
     statusNote: String(data.statusNote || ''),
     active: data.active !== false,
@@ -2915,6 +2916,11 @@ export async function lookupTrackingByCode(
     // ignore optional firestore lookup failure
   }
 
+  const builtinSeed = BUILTIN_SEEDED_TRACKINGS[normalized];
+  if (!apiRes.ok && builtinSeed && builtinSeed.active) {
+    return { tracking: builtinSeed };
+  }
+
   return { tracking: null };
 }
 
@@ -2930,6 +2936,7 @@ export function subscribeLiveTrackingByCode(
 
   let disposed = false;
   let apiSettled = false;
+  let apiReachable = false;
   let firestoreSettled = false;
   let latestApi: PersistedTracking | null = null;
   let latestFirestore: PersistedTracking | null = null;
@@ -2953,6 +2960,11 @@ export function subscribeLiveTrackingByCode(
       onData(latestFirestore.active ? latestFirestore : null, false);
       return;
     }
+    const builtinSeed = BUILTIN_SEEDED_TRACKINGS[normalized];
+    if (builtinSeed && builtinSeed.active && !apiReachable && (apiSettled || firestoreSettled)) {
+      onData(builtinSeed, false);
+      return;
+    }
     if (apiSettled || firestoreSettled) {
       onData(null, false);
     }
@@ -2962,6 +2974,7 @@ export function subscribeLiveTrackingByCode(
     const res = await fetchTrackingFromApi(normalized);
     if (disposed) return;
     apiSettled = true;
+    apiReachable = res.ok;
     latestApi = res.tracking;
     emitBest();
   };
@@ -3023,6 +3036,7 @@ export function subscribeTrackingsAdmin(
 ): () => void {
   void onPermissionError;
   let disposed = false;
+  let apiReachable = false;
   let apiList: PersistedTracking[] = [];
   let firestoreList: PersistedTracking[] = [];
   const privateCache: Record<
@@ -3039,6 +3053,12 @@ export function subscribeTrackingsAdmin(
     if (disposed) return;
     const localMap = readLocalTrackings();
     const mergedByCode = new Map<string, PersistedTracking>();
+
+    if (!apiReachable) {
+      Object.values(BUILTIN_SEEDED_TRACKINGS).forEach((seedItem) => {
+        mergedByCode.set(seedItem.code, { ...seedItem });
+      });
+    }
 
     firestoreList.forEach((item) => {
       const priv = privateCache[item.code];
@@ -3091,9 +3111,11 @@ export function subscribeTrackingsAdmin(
       const res = await fetchAdminWithAuthRetry('/api/trackings', { cache: 'no-store' });
       const parsed = await readJsonApiResponse<{ items?: Array<Record<string, unknown>> }>(res);
       if (!res.ok || !parsed.isJson || !parsed.data) {
+        apiReachable = false;
         mergeAndEmit();
         return;
       }
+      apiReachable = true;
       apiList = Array.isArray(parsed.data.items)
         ? parsed.data.items.map((item) => mapTrackingDoc(String(item.code || ''), item))
         : [];
@@ -3220,6 +3242,7 @@ export async function upsertTrackingAdmin(payload: {
   orderTotal?: number;
   weightKg?: number;
   shippingLabel: string;
+  estimatedDelivery?: string;
   statusStep: number;
   statusNote: string;
   active: boolean;
@@ -3492,7 +3515,7 @@ export function subscribeStorefrontContent(
       metaPixelId:
         serverContent && typeof serverContent.metaPixelId === 'string'
           ? serverContent.metaPixelId
-          : typeof localFallback?.metaPixelId === 'string' && localFallback.metaPixelId !== ''
+          : localFallback && typeof localFallback.metaPixelId === 'string'
             ? localFallback.metaPixelId
             : typeof firestoreMetaPixelId === 'string'
               ? firestoreMetaPixelId

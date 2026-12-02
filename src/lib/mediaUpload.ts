@@ -2,8 +2,6 @@ import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import { auth, isBootstrappedAdminUser, storage } from './firebase';
 import { readStoredAdminSessionToken } from '../services/firestoreStore';
 
-export const STORAGE_RULES_STALE_EVENT = 'bt-storage-rules-stale';
-
 export const ACCEPTED_IMAGE_TYPES = [
   'image/jpeg',
   'image/jpg',

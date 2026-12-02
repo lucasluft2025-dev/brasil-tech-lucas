@@ -5006,6 +5006,20 @@ main {
   font-weight: 800;
   white-space: nowrap;
 }
+.tracking-eta-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  margin-top: 2px;
+  background: #ECFCCB;
+  color: #1A2E05;
+  border: 1px solid #BEF264;
+  border-radius: 8px;
+  padding: 5px 10px;
+  font-size: 12px;
+  font-weight: 600;
+}
 .tracking-note-banner {
   margin-top: 14px;
   background: #F8FAFC;
@@ -6549,6 +6563,9 @@ main {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
+}
+.live-map-stats-strip.has-eta {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 .live-stat-item {
   background: rgba(255, 255, 255, 0.05);

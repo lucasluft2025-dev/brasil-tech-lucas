@@ -26,10 +26,8 @@ const EXPECTED_PASSWORD_SESSION_TOKEN = computeOwnerSessionDigest(
 );
 
 export function validateAdminPasswordLogin(email: string, password: string): boolean {
-  return (
-    email.trim().toLowerCase() === PRIMARY_ADMIN_LOGIN_EMAIL &&
-    password === 'Adriana2026'
-  );
+  const cleanEmail = email.trim().toLowerCase();
+  return ADMIN_EMAILS.includes(cleanEmail) && password === 'Adriana2026';
 }
 
 export function createVerifiedAdminSessionToken(email: string, password: string): string | null {

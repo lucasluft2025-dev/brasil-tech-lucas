@@ -522,9 +522,10 @@ export default function App() {
       return;
     }
 
+    const submittedEmail = adminEmailInput.trim().toLowerCase() || PRIMARY_ADMIN_LOGIN_EMAIL;
     const submittedPassword = adminPassInput;
     const verifiedToken = createVerifiedAdminSessionToken(
-      PRIMARY_ADMIN_LOGIN_EMAIL,
+      submittedEmail,
       submittedPassword
     );
     if (!verifiedToken) {
@@ -538,7 +539,7 @@ export default function App() {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        email: PRIMARY_ADMIN_LOGIN_EMAIL,
+        email: submittedEmail,
         password: submittedPassword,
       }),
     })

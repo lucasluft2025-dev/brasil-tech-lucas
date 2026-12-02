@@ -1302,8 +1302,16 @@ export function OrdersTrackingView({
                       {foundTracking.maskedCpf ? ` • CPF: ${foundTracking.maskedCpf}` : ''} •
                       Trajeto: <b>{foundTracking.originCityState}</b> ➔{' '}
                       <b>{foundTracking.destinationCityState || foundTracking.cityState}</b>
+                      {foundTracking.customerAddress
+                        ? ` • Endereço: ${foundTracking.customerAddress}`
+                        : ''}
                       {foundTracking.orderCode ? ` • Pedido: ${foundTracking.orderCode}` : ''}
                     </small>
+                    {foundTracking.estimatedDelivery && (
+                      <div className="tracking-eta-pill">
+                        📅 Prazo de entrega: <strong>{foundTracking.estimatedDelivery}</strong>
+                      </div>
+                    )}
                   </div>
                   <div className="tracking-status-badge">
                     {TIMELINE_STEPS[foundTracking.statusStep] || 'Pedido em logística'}
@@ -1368,6 +1376,7 @@ export function OrdersTrackingView({
                   statusStep={foundTracking.statusStep}
                   trackingCode={foundTracking.code}
                   shippingLabel={foundTracking.shippingLabel}
+                  estimatedDelivery={foundTracking.estimatedDelivery}
                   createdAtLabel={foundTracking.createdAtLabel}
                   updatedAtLabel={foundTracking.updatedAtLabel || foundTracking.createdAtLabel}
                 />
