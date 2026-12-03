@@ -1,3 +1,9 @@
+import {
+  NormalizedTrackingData,
+  compactTrackingKey,
+  defaultRouteProgressFromStep,
+} from './trackingPayload';
+
 export type MeusClientesOrderStatusKey =
   | 'pagamento_aprovado'
   | 'em_preparacao'
@@ -579,12 +585,218 @@ export function matchesOrderLookup(
   order: ClientOrderPublic,
   rawQuery: string
 ): boolean {
-  const clean = rawQuery.trim().toLowerCase().replace(/^#/, '');
+  let candidate = rawQuery.trim();
+  const routeMatch = candidate.match(/(?:rastreio|meus-clientes\/pedido)\/([^?#/\s]+)/i);
+  if (routeMatch && routeMatch[1]) {
+    try {
+      candidate = decodeURIComponent(routeMatch[1]);
+    } catch {
+      candidate = routeMatch[1];
+    }
+  }
+  const clean = candidate.trim().toLowerCase().replace(/^#+/, '');
   if (!clean) return false;
-  const code = order.orderCode.toLowerCase().replace(/^#/, '');
-  const tracking = order.trackingCode.toLowerCase();
-  const token = order.publicToken.toLowerCase();
-  return code === clean || tracking === clean || token === clean;
+  const code = String(order.orderCode || '').trim().toLowerCase().replace(/^#+/, '');
+  const tracking = String(order.trackingCode || '').trim().toLowerCase().replace(/^#+/, '');
+  const token = String(order.publicToken || '').trim().toLowerCase();
+  const id = String(order.id || '').trim().toLowerCase();
+  if (code === clean || tracking === clean || token === clean || id === clean) {
+    return true;
+  }
+  const compactQ = compactTrackingKey(clean);
+  if (compactQ.length < 3) return false;
+  return (
+    compactTrackingKey(code) === compactQ ||
+    compactTrackingKey(tracking) === compactQ ||
+    compactTrackingKey(token) === compactQ
+  );
+}
+
+function splitDateAndTimeLabel(rawLabel?: string): { date: string; time: string } {
+  const clean = String(rawLabel || '').trim();
+  if (!clean) {
+    return {
+      date: new Date().toLocaleDateString('pt-BR'),
+      time: '',
+    };
+  }
+  const dateMatch = clean.match(/(\d{2}\/\d{2}\/\d{4})/);
+  const timeMatch = clean.match(/(\d{1,2}[h:]\d{2})/i);
+  return {
+    date: dateMatch ? dateMatch[1] : clean.slice(0, 20),
+    time: timeMatch ? timeMatch[1].replace(/h/i, ':') : '',
+  };
+}
+
+export function trackingRecordToPublicOrderAndEvents(
+  rawTracking: Partial<NormalizedTrackingData> & Record<string, unknown>,
+  settings?: Partial<MeusClientesSettings>
+): { order: ClientOrderPublic; events: OrderTrackingEvent[] } {
+  const code = String(rawTracking.code || '').trim().toUpperCase();
+  const orderCode = String(rawTracking.orderCode || code).trim() || code;
+  const productSummary = String(rawTracking.productSummary || 'Pedido Brasil Tech').trim();
+  const destCity = String(
+    rawTracking.destinationCityState || rawTracking.cityState || ''
+  ).trim();
+  const originCity = String(rawTracking.originCityState || 'São Paulo - SP').trim();
+  const currentLoc = String(rawTracking.currentLocation || originCity).trim();
+  const step = Math.min(4, Math.max(0, Math.round(Number(rawTracking.statusStep ?? 0))));
+  const createdDt = splitDateAndTimeLabel(String(rawTracking.createdAtLabel || ''));
+  const updatedDt = splitDateAndTimeLabel(
+    String(rawTracking.updatedAtLabel || rawTracking.createdAtLabel || '')
+  );
+
+  const stageNumbersByStep: Record<number, number[]> = {
+    0: [1, 2],
+    1: [1, 2, 3, 4, 5],
+    2: [1, 2, 4, 7, 8, 9],
+    3: [1, 2, 4, 7, 9, 11, 12],
+    4: [1, 2, 4, 7, 9, 12, 13],
+  };
+  const stageList = stageNumbersByStep[step] || [1, 2];
+  const currentStage = stageList[stageList.length - 1];
+  const statusCategory = inferStatusCategoryFromStage(currentStage);
+  const tokenId = `trk_${code.replace(/[^A-Z0-9_-]/g, '_')}`;
+
+  const order = sanitizeOrderForPublicView(
+    {
+      id: tokenId,
+      publicToken: tokenId,
+      orderCode,
+      productId: 0,
+      productName: productSummary,
+      productImage: '',
+      category: normalizeMediaCategory(productSummary),
+      customerLabel: String(rawTracking.customerLabel || 'Cliente Verificado'),
+      showCustomerName: true,
+      cityState: destCity,
+      showCityState: Boolean(destCity),
+      publicShowcase: false,
+      trackingActive: rawTracking.active !== false,
+      statusCategory,
+      currentStage,
+      trackingCode: code,
+      carrierName: String(rawTracking.shippingLabel || 'Brasil Tech Express'),
+      officialTrackingUrl: '',
+      purchasedAt: createdDt.date,
+      postedAt: step >= 2 ? createdDt.date : '',
+      estimatedDelivery: String(rawTracking.estimatedDelivery || '').trim(),
+      deliveredAt: step >= 4 ? updatedDt.date : '',
+      reviewToken: '',
+      reviewSubmitted: false,
+      updatedAt: String(rawTracking.updatedAtLabel || rawTracking.createdAtLabel || ''),
+      createdAtMs: Date.now(),
+      updatedAtMs: Date.now(),
+    },
+    settings
+  );
+
+  const noteText = String(rawTracking.statusNote || '').trim();
+  const baseMs = Date.now() - stageList.length * 60_000;
+
+  const events: OrderTrackingEvent[] = stageList.map((stageNum, idx) => {
+    const def = THIRTEEN_TRACKING_STAGES.find((s) => s.stage === stageNum)!;
+    const isLatest = idx === stageList.length - 1;
+    let location = originCity;
+    if (stageNum >= 9 && currentLoc) location = currentLoc;
+    if (stageNum >= 12 && destCity) location = destCity;
+
+    let description = def.label;
+    if (isLatest && noteText) {
+      description = noteText;
+    } else if (stageNum === 7 || stageNum === 8) {
+      description = `Pedido postado em ${originCity} com destino a ${destCity || 'endereço do destinatário'}.`;
+    } else if (stageNum === 2) {
+      description = 'Pagamento confirmado e pedido liberado para preparação.';
+    }
+
+    return {
+      id: `${tokenId}_st_${stageNum}`,
+      orderId: tokenId,
+      publicToken: tokenId,
+      stageNumber: stageNum,
+      stageLabel: def.label,
+      eventDate: isLatest ? updatedDt.date : createdDt.date,
+      eventTime: isLatest ? updatedDt.time : createdDt.time,
+      location,
+      description,
+      eventStatus: isLatest && step < 4 ? 'current' : 'completed',
+      source: 'manual',
+      publicVisible: true,
+      sortOrder: stageNum,
+      createdAtMs: baseMs + idx * 60_000,
+    };
+  });
+
+  return { order, events };
+}
+
+export function clientOrderToPersistedTracking(
+  order: ClientOrderPublic,
+  events: ReadonlyArray<OrderTrackingEvent> = []
+): NormalizedTrackingData {
+  const stage = Math.min(13, Math.max(0, Math.round(Number(order.currentStage || 0))));
+  let statusStep = 0;
+  if (stage >= 13 || order.statusCategory === 'entregue') statusStep = 4;
+  else if (stage >= 12) statusStep = 3;
+  else if (stage >= 7 || order.statusCategory === 'enviado' || order.statusCategory === 'em_transito') {
+    statusStep = 2;
+  } else if (stage >= 4 || order.statusCategory === 'em_preparacao' || order.statusCategory === 'em_separacao') {
+    statusStep = 1;
+  }
+
+  const visibleEvents = [...events]
+    .filter((ev) => ev.publicVisible !== false)
+    .sort((a, b) => a.stageNumber - b.stageNumber || a.createdAtMs - b.createdAtMs);
+  const firstEvent = visibleEvents[0];
+  const latestEvent = visibleEvents[visibleEvents.length - 1];
+
+  const originCityState =
+    (firstEvent?.location && firstEvent.location.length >= 3 ? firstEvent.location : '') ||
+    'São Paulo - SP';
+  const destinationCityState =
+    (order.showCityState && order.cityState ? order.cityState : '') || 'Destino em confirmação';
+  const currentLocation =
+    latestEvent?.location || (statusStep >= 4 ? destinationCityState : originCityState);
+
+  const stageLabel =
+    latestEvent?.stageLabel ||
+    THIRTEEN_TRACKING_STAGES.find((s) => s.stage === stage)?.label ||
+    ORDER_STATUS_LABELS[order.statusCategory];
+  const statusNote =
+    latestEvent?.description ||
+    (stageLabel ? `${stageLabel} — acompanhado em tempo real pela Brasil Tech.` : '');
+
+  const updatedAtLabel =
+    latestEvent && (latestEvent.eventDate || latestEvent.eventTime)
+      ? `${latestEvent.eventDate}${latestEvent.eventTime ? ` às ${latestEvent.eventTime}` : ''}`.trim()
+      : order.updatedAt || order.purchasedAt || new Date().toLocaleDateString('pt-BR');
+
+  return {
+    code: String(order.trackingCode || order.orderCode || order.publicToken).trim().toUpperCase(),
+    orderCode: String(order.orderCode || '').trim(),
+    customerLabel: order.showCustomerName ? order.customerLabel : 'Cliente Verificado',
+    maskedCpf: '',
+    productSummary: order.productName || 'Pedido Brasil Tech',
+    cityState: destinationCityState,
+    originCityState,
+    destinationCityState,
+    currentLocation,
+    routeProgress:
+      stage > 0
+        ? Math.min(100, Math.max(10, Math.round((stage / 13) * 100)))
+        : defaultRouteProgressFromStep(statusStep),
+    invoiceNumber: '',
+    orderTotal: 0,
+    weightKg: 1.2,
+    shippingLabel: order.carrierName || 'Transportadora Brasil Tech',
+    ...(order.estimatedDelivery ? { estimatedDelivery: order.estimatedDelivery } : {}),
+    statusStep,
+    statusNote,
+    active: order.trackingActive !== false,
+    createdAtLabel: order.purchasedAt || updatedAtLabel,
+    updatedAtLabel,
+  };
 }
 
 export interface ParsedCarrierWebhookEvent {

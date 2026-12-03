@@ -93,3 +93,15 @@ test('builtin ABX935969AR tracking contains requested Xbox Series S, Santo AndrÃ
   assert.notEqual(origin.lat, dest.lat);
   assert.ok(haversineKm(origin, dest) >= 12);
 });
+
+test('compactTrackingKey and trackingCodesMatch match codes regardless of spaces, hyphens, #, or URL prefix', async () => {
+  const { compactTrackingKey, trackingCodesMatch } = await import('./trackingPayload');
+  assert.equal(compactTrackingKey(' #abx 935-969 ar '), 'ABX935969AR');
+  assert.equal(
+    compactTrackingKey('https://site.com/#/rastreio/BT-849-201BR'),
+    'BT849201BR'
+  );
+  assert.equal(trackingCodesMatch('BT-849-201BR', 'bt 849 201 br'), true);
+  assert.equal(trackingCodesMatch('ABX935969AR', '#abx935969ar'), true);
+  assert.equal(trackingCodesMatch('ABX935969AR', 'WRONG123'), false);
+});

@@ -68,6 +68,7 @@ import {
   createQuestionFirestore,
   createReviewFirestore,
   exchangeFirebaseAdminSession,
+  lookupTrackingByCode,
   normalizeTrackingLookupInput,
   persistAdminSessionToken,
   readStoredAdminSessionToken,
@@ -1026,9 +1027,14 @@ export default function App() {
           }
         }}
         onSubmitSearch={(rawQuery) => {
+          const compactCandidate = rawQuery
+            .trim()
+            .replace(/^#+/, '')
+            .replace(/\s+/g, '')
+            .toUpperCase();
           if (
-            /rastreio\/[^?#/\s]+/i.test(rawQuery) ||
-            /^#?\/?BT[A-Z0-9_-]{3,}$/i.test(rawQuery.replace(/\s+/g, ''))
+            /(?:rastreio|meus-clientes\/pedido)\/[^?#/\s]+/i.test(rawQuery) ||
+            /^\/?BT[A-Z0-9_-]{3,}$/i.test(compactCandidate)
           ) {
             openTrackingCode(rawQuery);
             return;
@@ -1037,6 +1043,19 @@ export default function App() {
           setOnlyFavorites(false);
           setViewMode('home');
           scrollTopInstant();
+
+          // Auto-resolve non-BT tracking codes (e.g. ABX935969AR, Correios, Jadlog, etc.)
+          if (/^[A-Z0-9_-]{5,32}$/.test(compactCandidate) && /\d/.test(compactCandidate)) {
+            void lookupTrackingByCode(rawQuery)
+              .then((res) => {
+                if (res.tracking && res.tracking.active) {
+                  setSearchInput('');
+                  setSearchTerm('');
+                  openTrackingCode(res.tracking.code);
+                }
+              })
+              .catch(() => undefined);
+          }
         }}
         onOpenProduct={openProduct}
         onNavigate={handleHeaderNavigate}

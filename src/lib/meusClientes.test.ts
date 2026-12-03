@@ -359,3 +359,45 @@ test('createSeededMeusClientesState provides complete ready-to-use orders, 13-st
   assert.equal(serialized.includes('getúlio'), false);
   assert.equal(serialized.includes('loja física'), false);
 });
+
+test('cross-store helpers match spaced/hyphenated codes and convert safely between Trackings and Meus Clientes', async () => {
+  const {
+    clientOrderToPersistedTracking,
+    trackingRecordToPublicOrderAndEvents,
+  } = await import('./meusClientes');
+
+  const converted = trackingRecordToPublicOrderAndEvents({
+    code: 'ABX935969AR',
+    orderCode: 'BT-93596',
+    customerLabel: 'Maria Aparecida Silva',
+    customerCpf: '123.456.789-00',
+    customerPhone: '11999999999',
+    customerAddress: 'Rua Santa Lúcia, nº 200',
+    productSummary: '1x Xbox Series S 512GB SSD',
+    cityState: 'Mãe do Céu - SP',
+    originCityState: 'Santo André - SP',
+    destinationCityState: 'Mãe do Céu - SP',
+    currentLocation: 'Santo André - 10h30',
+    estimatedDelivery: 'Amanhã (02/12/2026)',
+    shippingLabel: 'Brasil Tech Express',
+    statusStep: 2,
+    statusNote: 'Saiu de Santo André - SP às 10h30.',
+    active: true,
+    createdAtLabel: '01/12/2026 às 09:40',
+    updatedAtLabel: '01/12/2026 às 10:30',
+  });
+
+  assert.equal(converted.order.trackingCode, 'ABX935969AR');
+  assert.equal(converted.order.customerLabel, 'Maria S.');
+  assert.equal('customerCpf' in converted.order, false);
+  assert.equal('customerPhone' in converted.order, false);
+  assert.equal('customerAddress' in converted.order, false);
+  assert.equal(matchesOrderLookup(converted.order, 'abx 935969 ar'), true);
+  assert.equal(matchesOrderLookup(converted.order, '#BT93596'), true);
+  assert.ok(converted.events.length >= 4);
+
+  const backToTracking = clientOrderToPersistedTracking(converted.order, converted.events);
+  assert.equal(backToTracking.code, 'ABX935969AR');
+  assert.equal(backToTracking.active, true);
+  assert.equal(backToTracking.statusStep, 2);
+});

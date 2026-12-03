@@ -37,6 +37,7 @@ import {
 } from '../lib/firebase';
 import {
   buildTrackingWriteBundle,
+  compactTrackingKey,
   defaultRouteProgressFromStep,
   formatCpfValue,
   formatPhoneValue,
@@ -45,9 +46,21 @@ import {
   maskCpfPublic,
   normalizeTrackingLookup,
   sanitizeTrackingCode,
+  trackingCodesMatch,
 } from '../lib/trackingPayload';
+import {
+  ClientOrderPublic,
+  OrderTrackingEvent,
+  clientOrderToPersistedTracking,
+  matchesOrderLookup,
+  sanitizeOrderForPublicView,
+} from '../lib/meusClientes';
 import { extractTimestampMs } from '../lib/priceParsing';
-import { mutateLocalAdminOverlay, readLocalAdminOverlay } from '../lib/localAdminStore';
+import {
+  mutateLocalAdminOverlay,
+  readLocalAdminOverlay,
+  readLocalMcOverlay,
+} from '../lib/localAdminStore';
 import { BUILTIN_SEEDED_TRACKINGS } from '../lib/seededTrackings';
 
 function logAndFormatFirestoreAdminError(
@@ -181,6 +194,7 @@ export interface PersistedTracking {
   createdAtLabel: string;
   updatedAtLabel: string;
   legacyRulesSynced?: boolean;
+  syncMode?: 'server+firestore' | 'server' | 'firestore' | 'local-only';
 }
 
 // --- Authoritative Server Store Cache & Real-Time SSE + BroadcastChannel Hub ---
@@ -2850,11 +2864,107 @@ function mapTrackingDoc(id: string, data: Record<string, unknown>): PersistedTra
   };
 }
 
+function isDeletedTrackingMatch(deletedSet: Set<string>, rawQuery: string): boolean {
+  if (deletedSet.size === 0) return false;
+  const norm = normalizeTrackingLookup(rawQuery);
+  const san = sanitizeTrackingCode(rawQuery.replace(/^#+/, ''));
+  if ((norm && deletedSet.has(norm)) || (san && deletedSet.has(san))) return true;
+  for (const deleted of deletedSet) {
+    if (trackingCodesMatch(deleted, rawQuery)) return true;
+  }
+  return false;
+}
+
+function findLocalTrackingMatch(rawQuery: string): PersistedTracking | null {
+  const all = readLocalTrackings();
+  const variants = /^trk_/i.test(rawQuery.trim())
+    ? [rawQuery, rawQuery.trim().replace(/^trk_/i, '')]
+    : [rawQuery];
+
+  for (const variant of variants) {
+    const san = sanitizeTrackingCode(variant.replace(/^#+/, ''));
+    const norm = normalizeTrackingLookup(variant);
+    const direct = (san && all[san]) || (norm && all[norm]);
+    if (direct) return direct;
+    for (const item of Object.values(all)) {
+      if (!item) continue;
+      if (
+        trackingCodesMatch(item.code, variant) ||
+        trackingCodesMatch(item.orderCode, variant)
+      ) {
+        return item;
+      }
+    }
+  }
+  return null;
+}
+
+function findLocalMcOverlayTrackingMatch(rawQuery: string): PersistedTracking | null {
+  const mc = readLocalMcOverlay();
+  const deletedOrderSet = new Set(mc.deletedOrderIds || []);
+  const deletedEventSet = new Set(mc.deletedEventIds || []);
+  const matched = Object.values(mc.orders || {}).find(
+    (ord) =>
+      ord &&
+      !deletedOrderSet.has(ord.id) &&
+      ord.trackingActive !== false &&
+      matchesOrderLookup(ord, rawQuery)
+  );
+  if (!matched) return null;
+  const publicOrder = sanitizeOrderForPublicView(
+    matched as ClientOrderPublic & Record<string, unknown>,
+    mc.settings || undefined
+  );
+  const events = Object.values(mc.events || {}).filter(
+    (ev): ev is OrderTrackingEvent =>
+      Boolean(
+        ev &&
+          ev.orderId === matched.id &&
+          ev.publicVisible !== false &&
+          !deletedEventSet.has(ev.id)
+      )
+  );
+  return clientOrderToPersistedTracking(publicOrder, events);
+}
+
+function findBuiltinSeedTrackingMatch(rawQuery: string): PersistedTracking | null {
+  const norm = normalizeTrackingLookup(rawQuery);
+  if (BUILTIN_SEEDED_TRACKINGS[norm]) return BUILTIN_SEEDED_TRACKINGS[norm];
+  for (const seed of Object.values(BUILTIN_SEEDED_TRACKINGS)) {
+    if (
+      trackingCodesMatch(seed.code, rawQuery) ||
+      trackingCodesMatch(seed.orderCode, rawQuery)
+    ) {
+      return seed;
+    }
+  }
+  return null;
+}
+
+function trackingDocCandidates(rawQuery: string): string[] {
+  const raw = rawQuery.trim().replace(/^#+/, '');
+  const baseList = [
+    sanitizeTrackingCode(raw),
+    normalizeTrackingLookup(rawQuery),
+    compactTrackingKey(rawQuery),
+  ];
+  if (/^trk_/i.test(raw)) {
+    const unprefixed = raw.replace(/^trk_/i, '');
+    baseList.push(
+      sanitizeTrackingCode(unprefixed),
+      normalizeTrackingLookup(unprefixed),
+      compactTrackingKey(unprefixed)
+    );
+  }
+  return Array.from(new Set(baseList.filter((c) => isValidTrackingCode(c))));
+}
+
 async function fetchTrackingFromApi(
-  normalizedCode: string
+  rawQuery: string
 ): Promise<{ ok: boolean; status: number; tracking: PersistedTracking | null }> {
   try {
-    const res = await fetch(`/api/trackings/${encodeURIComponent(normalizedCode)}`, {
+    const cleanParam = sanitizeTrackingCode(rawQuery.replace(/^#+/, '')) || rawQuery.trim();
+    const res = await fetch(`/api/trackings/${encodeURIComponent(cleanParam)}`, {
       cache: 'no-store',
     });
     const parsed = await readJsonApiResponse<{ tracking?: Record<string, unknown> }>(res);
@@ -2870,8 +2980,11 @@ async function fetchTrackingFromApi(
     if (!parsed.data?.tracking) {
       return { ok: true, status: 200, tracking: null };
     }
-    const mapped = mapTrackingDoc(normalizedCode, parsed.data.tracking);
-    if (!mapped.active || mapped.code !== normalizedCode) {
+    const mapped = mapTrackingDoc(
+      String(parsed.data.tracking.code || cleanParam),
+      parsed.data.tracking
+    );
+    if (!mapped.active) {
       return { ok: true, status: 200, tracking: null };
     }
     return { ok: true, status: 200, tracking: mapped };
@@ -2880,43 +2993,123 @@ async function fetchTrackingFromApi(
   }
 }
 
+async function fetchMeusClientesTrackingFallback(
+  rawQuery: string
+): Promise<PersistedTracking | null> {
+  const clean = rawQuery.trim();
+  if (!clean) return null;
+
+  try {
+    const res = await fetch(`/api/meus-clientes/lookup?q=${encodeURIComponent(clean)}`, {
+      cache: 'no-store',
+    });
+    const parsed = await readJsonApiResponse<{
+      found?: boolean;
+      order?: ClientOrderPublic & Record<string, unknown>;
+      events?: OrderTrackingEvent[];
+    }>(res);
+    if (res.ok && parsed.isJson && parsed.data?.found && parsed.data.order) {
+      const converted = clientOrderToPersistedTracking(
+        sanitizeOrderForPublicView(parsed.data.order),
+        Array.isArray(parsed.data.events) ? parsed.data.events : []
+      );
+      return converted.active ? converted : null;
+    }
+  } catch {
+    // Fallback to Firestore clientOrders check below
+  }
+
+  // Firestore fallback when Node API is unavailable (e.g., static Firebase hosting)
+  try {
+    const candidates = trackingDocCandidates(clean);
+    for (const candidate of candidates) {
+      const qSnap = await getDocs(
+        query(
+          collection(db, 'clientOrders'),
+          where('publicShowcase', '==', true),
+          where('trackingCode', '==', candidate)
+        )
+      ).catch(() => null);
+      if (qSnap && !qSnap.empty) {
+        const docSnap = qSnap.docs[0];
+        const ord = sanitizeOrderForPublicView({
+          id: docSnap.id,
+          ...(docSnap.data() as Record<string, unknown>),
+        } as ClientOrderPublic & Record<string, unknown>);
+        if (ord.trackingActive) {
+          const evSnap = await getDocs(
+            query(
+              collection(db, 'orderTrackingEvents'),
+              where('orderId', '==', ord.id),
+              where('publicVisible', '==', true)
+            )
+          ).catch(() => null);
+          const events: OrderTrackingEvent[] = evSnap
+            ? evSnap.docs.map((d) => ({
+                id: d.id,
+                ...(d.data() as Omit<OrderTrackingEvent, 'id'>),
+              }))
+            : [];
+          return clientOrderToPersistedTracking(ord, events);
+        }
+      }
+    }
+  } catch {
+    // Ignore optional Firestore clientOrders fallback failure
+  }
+
+  return null;
+}
+
 export async function lookupTrackingByCode(
   rawCode: string
 ): Promise<{ tracking: PersistedTracking | null; rulesError?: boolean }> {
-  const normalized = normalizeTrackingLookupInput(rawCode);
-  if (!isValidTrackingCodeFormat(normalized)) {
+  const candidates = trackingDocCandidates(rawCode);
+  if (candidates.length === 0) {
     return { tracking: null };
   }
 
   const deletedSet = readDeletedTrackingCodes();
-  if (deletedSet.has(normalized)) {
+  if (isDeletedTrackingMatch(deletedSet, rawCode)) {
     return { tracking: null };
   }
 
-  const localMatch = readLocalTrackings()[normalized];
+  const localMatch = findLocalTrackingMatch(rawCode);
   if (localMatch && localMatch.active) {
     return { tracking: localMatch };
   }
 
-  const apiRes = await fetchTrackingFromApi(normalized);
+  const localMcMatch = findLocalMcOverlayTrackingMatch(rawCode);
+  if (localMcMatch && localMcMatch.active) {
+    return { tracking: localMcMatch };
+  }
+
+  const apiRes = await fetchTrackingFromApi(rawCode);
   if (apiRes.ok && apiRes.tracking) {
     return { tracking: apiRes.tracking };
   }
 
-  try {
-    const snap = await getDoc(doc(db, 'trackings', normalized));
-    if (snap.exists()) {
-      const mapped = mapTrackingDoc(snap.id, snap.data() as Record<string, unknown>);
-      if (mapped.active && mapped.code === normalized) {
-        return { tracking: mapped };
+  for (const candidate of candidates) {
+    try {
+      const snap = await getDoc(doc(db, 'trackings', candidate));
+      if (snap.exists()) {
+        const mapped = mapTrackingDoc(snap.id, snap.data() as Record<string, unknown>);
+        if (mapped.active) {
+          return { tracking: mapped };
+        }
+        return { tracking: null };
       }
-      return { tracking: null };
+    } catch {
+      // try next candidate
     }
-  } catch {
-    // ignore optional firestore lookup failure
   }
 
-  const builtinSeed = BUILTIN_SEEDED_TRACKINGS[normalized];
+  const mcFallback = await fetchMeusClientesTrackingFallback(rawCode);
+  if (mcFallback && mcFallback.active) {
+    return { tracking: mcFallback };
+  }
+
+  const builtinSeed = findBuiltinSeedTrackingMatch(rawCode);
   if (!apiRes.ok && builtinSeed && builtinSeed.active) {
     return { tracking: builtinSeed };
   }
@@ -2928,54 +3121,79 @@ export function subscribeLiveTrackingByCode(
   rawCode: string,
   onData: (tracking: PersistedTracking | null, rulesError?: boolean) => void
 ): () => void {
-  const normalized = normalizeTrackingLookupInput(rawCode);
-  if (!isValidTrackingCodeFormat(normalized)) {
+  const candidates = trackingDocCandidates(rawCode);
+  if (candidates.length === 0) {
     onData(null, false);
     return () => undefined;
   }
+  const primaryFirestoreId = candidates[0];
+  const secondaryFirestoreId = candidates[1] || null;
 
   let disposed = false;
   let apiSettled = false;
   let apiReachable = false;
   let firestoreSettled = false;
+  let mcFallbackSettled = false;
   let latestApi: PersistedTracking | null = null;
   let latestFirestore: PersistedTracking | null = null;
+  let latestMcFallback: PersistedTracking | null = null;
 
   const emitBest = () => {
     if (disposed) return;
-    if (readDeletedTrackingCodes().has(normalized)) {
+    if (isDeletedTrackingMatch(readDeletedTrackingCodes(), rawCode)) {
       onData(null, false);
       return;
     }
-    const localMatch = readLocalTrackings()[normalized];
-    if (latestApi) {
-      onData(latestApi.active ? latestApi : null, false);
+    const localMatch = findLocalTrackingMatch(rawCode);
+    const localMcMatch = findLocalMcOverlayTrackingMatch(rawCode);
+
+    if (latestApi && latestApi.active) {
+      onData(latestApi, false);
       return;
     }
-    if (localMatch) {
-      onData(localMatch.active ? localMatch : null, false);
+    if (localMatch && localMatch.active) {
+      onData(localMatch, false);
       return;
     }
-    if (latestFirestore) {
-      onData(latestFirestore.active ? latestFirestore : null, false);
+    if (latestFirestore && latestFirestore.active) {
+      onData(latestFirestore, false);
       return;
     }
-    const builtinSeed = BUILTIN_SEEDED_TRACKINGS[normalized];
-    if (builtinSeed && builtinSeed.active && !apiReachable && (apiSettled || firestoreSettled)) {
+    if (localMcMatch && localMcMatch.active) {
+      onData(localMcMatch, false);
+      return;
+    }
+    if (latestMcFallback && latestMcFallback.active) {
+      onData(latestMcFallback, false);
+      return;
+    }
+
+    const allChecked = apiSettled && firestoreSettled && mcFallbackSettled;
+    const builtinSeed = findBuiltinSeedTrackingMatch(rawCode);
+    if (builtinSeed && builtinSeed.active && !apiReachable && allChecked) {
       onData(builtinSeed, false);
       return;
     }
-    if (apiSettled || firestoreSettled) {
+    if (allChecked) {
       onData(null, false);
     }
   };
 
   const pollApi = async () => {
-    const res = await fetchTrackingFromApi(normalized);
+    const res = await fetchTrackingFromApi(rawCode);
     if (disposed) return;
     apiSettled = true;
     apiReachable = res.ok;
     latestApi = res.tracking;
+    if (!res.tracking) {
+      const mcRes = await fetchMeusClientesTrackingFallback(rawCode);
+      if (disposed) return;
+      mcFallbackSettled = true;
+      latestMcFallback = mcRes;
+    } else {
+      mcFallbackSettled = true;
+      latestMcFallback = null;
+    }
     emitBest();
   };
 
@@ -2984,14 +3202,32 @@ export function subscribeLiveTrackingByCode(
     typeof window !== 'undefined' ? window.setInterval(pollApi, 4000) : undefined;
 
   const unsubFirestore = onSnapshot(
-    doc(db, 'trackings', normalized),
-    (snap) => {
-      firestoreSettled = true;
+    doc(db, 'trackings', primaryFirestoreId),
+    async (snap) => {
       if (snap.exists()) {
+        firestoreSettled = true;
         latestFirestore = mapTrackingDoc(snap.id, snap.data() as Record<string, unknown>);
-      } else {
-        latestFirestore = null;
+        emitBest();
+        return;
       }
+      if (secondaryFirestoreId && secondaryFirestoreId !== primaryFirestoreId) {
+        try {
+          const altSnap = await getDoc(doc(db, 'trackings', secondaryFirestoreId));
+          if (altSnap.exists()) {
+            firestoreSettled = true;
+            latestFirestore = mapTrackingDoc(
+              altSnap.id,
+              altSnap.data() as Record<string, unknown>
+            );
+            emitBest();
+            return;
+          }
+        } catch {
+          // ignore secondary lookup failure
+        }
+      }
+      firestoreSettled = true;
+      latestFirestore = null;
       emitBest();
     },
     () => {
@@ -3006,7 +3242,7 @@ export function subscribeLiveTrackingByCode(
   };
   const handleSseTracking = (ev: Event) => {
     const detail = (ev as CustomEvent<{ topic?: string }>).detail;
-    if (!detail?.topic || detail.topic === 'trackings') {
+    if (!detail?.topic || detail.topic === 'trackings' || detail.topic === 'meus-clientes') {
       pollApi();
     }
   };
@@ -3257,6 +3493,7 @@ export async function upsertTrackingAdmin(payload: {
 
   // Persist to shared server first (retry once on transient error; only consider success when valid JSON is returned)
   let apiIsJson = false;
+  let apiSynced = false;
   let apiStatus = 0;
   let apiErrorMsg = '';
   for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -3275,6 +3512,7 @@ export async function upsertTrackingAdmin(payload: {
       apiIsJson = parsed.isJson;
       if (res.ok && parsed.isJson && parsed.data?.tracking?.code) {
         resultTracking = mapTrackingDoc(cleanCode, parsed.data.tracking);
+        apiSynced = true;
         break;
       }
       if (parsed.data?.error) {
@@ -3291,6 +3529,8 @@ export async function upsertTrackingAdmin(payload: {
   if (apiIsJson && apiStatus === 400) {
     throw new Error(apiErrorMsg || 'Verifique código, cliente, produto e cidade de destino.');
   }
+
+  let firestoreSynced = false;
 
   // Also persist directly in Firestore whenever Firebase Admin is signed in (resilient dual-write)
   const canWriteFirestore = isBootstrappedAdminUser(
@@ -3367,6 +3607,7 @@ export async function upsertTrackingAdmin(payload: {
 
       if (!existingSnapExists) {
         await commitCreateFresh(resultTracking.createdAtLabel);
+        firestoreSynced = true;
       } else if (
         !existingData?.createdAt ||
         !existingData?.createdAtLabel ||
@@ -3376,6 +3617,7 @@ export async function upsertTrackingAdmin(payload: {
         await commitCreateFresh(
           String(existingData?.createdAtLabel || resultTracking.createdAtLabel)
         );
+        firestoreSynced = true;
       } else {
         try {
           const batch = writeBatch(db);
@@ -3385,11 +3627,13 @@ export async function upsertTrackingAdmin(payload: {
           });
           batch.set(privRef, privateData);
           await batch.commit();
+          firestoreSynced = true;
         } catch {
           await deleteDoc(ref).catch(() => undefined);
           await commitCreateFresh(
             String(existingData?.createdAtLabel || resultTracking.createdAtLabel)
           );
+          firestoreSynced = true;
         }
       }
     } catch (err) {
@@ -3397,6 +3641,7 @@ export async function upsertTrackingAdmin(payload: {
         try {
           await commitLegacyPublicOnly(existingSnapExists, existingData);
           resultTracking = { ...resultTracking, legacyRulesSynced: true };
+          firestoreSynced = true;
         } catch (legacyErr) {
           logAndFormatFirestoreAdminError(legacyErr, OperationType.WRITE, `trackings/${cleanCode}`);
         }
@@ -3405,6 +3650,16 @@ export async function upsertTrackingAdmin(payload: {
       }
     }
   }
+
+  const syncMode: PersistedTracking['syncMode'] =
+    apiSynced && firestoreSynced
+      ? 'server+firestore'
+      : apiSynced
+        ? 'server'
+        : firestoreSynced
+          ? 'firestore'
+          : 'local-only';
+  resultTracking = { ...resultTracking, syncMode };
 
   writeLocalTracking(resultTracking);
   broadcastStoreTopic('trackings', cleanCode);

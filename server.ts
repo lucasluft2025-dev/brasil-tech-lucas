@@ -18,14 +18,17 @@ import {
   DEFAULT_MEUS_CLIENTES_SETTINGS,
   MeusClientesSettings,
   OrderTrackingEvent,
+  clientOrderToPersistedTracking,
   generateOpaquePublicToken,
   inferStatusCategoryFromStage,
   matchesOrderLookup,
   parseCarrierWebhookPayload,
   sanitizeOrderForPublicView,
+  trackingRecordToPublicOrderAndEvents,
 } from './src/lib/meusClientes.ts';
 import { createSeededMeusClientesState } from './src/lib/meusClientesSeed.ts';
 import { BUILTIN_SEEDED_TRACKINGS } from './src/lib/seededTrackings.ts';
+import { compactTrackingKey, trackingCodesMatch } from './src/lib/trackingPayload.ts';
 
 interface StoredTracking {
   code: string;
@@ -929,20 +932,70 @@ async function startServer() {
     res.json({ items });
   });
 
-  // Public: exact tracking code lookup (zero unmasked PII, active records only)
+  function findStoredTrackingByQuery(rawQuery: unknown): StoredTracking | null {
+    const queryStr = String(rawQuery || '').trim();
+    if (!queryStr) return null;
+    const strippedQueries = /^trk_/i.test(queryStr)
+      ? [queryStr, queryStr.replace(/^trk_/i, '')]
+      : [queryStr];
+
+    for (const candidateQuery of strippedQueries) {
+      const cleanCode = sanitizeTrackingCode(candidateQuery.replace(/^#+/, ''));
+      if (isValidCode(cleanCode)) {
+        const exact = trackingStore.get(cleanCode);
+        if (exact && exact.active) return exact;
+      }
+      const compact = compactTrackingKey(candidateQuery);
+      if (compact.length < 3) continue;
+      for (const item of trackingStore.values()) {
+        if (!item || !item.active) continue;
+        if (
+          trackingCodesMatch(item.code, candidateQuery) ||
+          trackingCodesMatch(item.orderCode, candidateQuery)
+        ) {
+          return item;
+        }
+      }
+    }
+    return null;
+  }
+
+  // Public: tracking code / order code lookup across Trackings and Meus Clientes (zero unmasked PII, active records only)
   app.get('/api/trackings/:code', (req, res) => {
-    const cleanCode = sanitizeTrackingCode(req.params.code);
-    if (!isValidCode(cleanCode)) {
+    const rawParam = String(req.params.code || '').trim();
+    const cleanCode = sanitizeTrackingCode(rawParam);
+    const compact = compactTrackingKey(rawParam);
+    if (!isValidCode(cleanCode) && compact.length < 3) {
       res.status(404).json({ error: 'Código inválido.' });
       return;
     }
-    const found = trackingStore.get(cleanCode);
-    if (!found || !found.active) {
-      res.status(404).json({ error: 'Rastreio não encontrado.' });
+
+    const found = findStoredTrackingByQuery(rawParam);
+    if (found) {
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ tracking: toPublicTracking(found) });
       return;
     }
-    res.setHeader('Cache-Control', 'no-store');
-    res.json({ tracking: toPublicTracking(found) });
+
+    const settings = mcState.settings || DEFAULT_MEUS_CLIENTES_SETTINGS;
+    const mcMatch = Object.values(mcState.orders).find(
+      (ord) => ord && ord.trackingActive && matchesOrderLookup(ord, rawParam)
+    );
+    if (mcMatch) {
+      const publicOrder = sanitizeOrderForPublicView(
+        mcMatch as ClientOrderPublic & Record<string, unknown>,
+        settings
+      );
+      const events = Object.values(mcState.events).filter(
+        (ev) => ev && ev.orderId === mcMatch.id && ev.publicVisible !== false
+      );
+      const converted = clientOrderToPersistedTracking(publicOrder, events);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ tracking: converted });
+      return;
+    }
+
+    res.status(404).json({ error: 'Rastreio não encontrado.' });
   });
 
   // Admin: create or update tracking record
@@ -1585,7 +1638,7 @@ async function startServer() {
     });
   });
 
-  // Public exact lookup by trackingCode, orderCode, or publicToken
+  // Public lookup by trackingCode, orderCode, or publicToken across Meus Clientes & Trackings
   app.get('/api/meus-clientes/lookup', (req, res) => {
     const q = String(req.query.q || '').trim();
     if (!q) {
@@ -1596,22 +1649,38 @@ async function startServer() {
     const matched = Object.values(mcState.orders).find(
       (ord) => ord && (ord.trackingActive || ord.publicShowcase) && matchesOrderLookup(ord, q)
     );
-    if (!matched) {
-      res.json({ found: false });
+    if (matched) {
+      const events = Object.values(mcState.events).filter(
+        (ev) => ev && ev.orderId === matched.id && ev.publicVisible !== false
+      );
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        found: true,
+        order: sanitizeOrderForPublicView(
+          matched as ClientOrderPublic & Record<string, unknown>,
+          settings
+        ),
+        events,
+      });
       return;
     }
-    const events = Object.values(mcState.events).filter(
-      (ev) => ev && ev.orderId === matched.id && ev.publicVisible !== false
-    );
-    res.setHeader('Cache-Control', 'no-store');
-    res.json({
-      found: true,
-      order: sanitizeOrderForPublicView(
-        matched as ClientOrderPublic & Record<string, unknown>,
+
+    const trackingMatch = findStoredTrackingByQuery(q);
+    if (trackingMatch) {
+      const converted = trackingRecordToPublicOrderAndEvents(
+        trackingMatch as unknown as Record<string, unknown>,
         settings
-      ),
-      events,
-    });
+      );
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        found: true,
+        order: converted.order,
+        events: converted.events,
+      });
+      return;
+    }
+
+    res.json({ found: false });
   });
 
   // Public post-delivery review invite context & submission (per-order secret reviewToken)

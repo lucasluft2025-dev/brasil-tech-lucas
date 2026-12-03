@@ -32,6 +32,7 @@ import {
   sanitizeExternalHttpUrl,
   sanitizeOrderForPublicView,
   toPublicCustomerInitials,
+  trackingRecordToPublicOrderAndEvents,
 } from '../lib/meusClientes';
 import { createSeededMeusClientesState } from '../lib/meusClientesSeed';
 import {
@@ -42,7 +43,7 @@ import {
   isBootstrappedAdminUser,
 } from '../lib/firebase';
 import { mutateLocalMcOverlay, readLocalMcOverlay } from '../lib/localAdminStore';
-import { fetchAdminWithAuthRetry, getAdminAuthHeaders } from './firestoreStore';
+import { fetchAdminWithAuthRetry, getAdminAuthHeaders, lookupTrackingByCode } from './firestoreStore';
 
 export const MEUS_CLIENTES_SYNC_EVENT = 'bt-meus-clientes-sync';
 
@@ -1282,6 +1283,39 @@ export async function lookupPublicOrderAndEvents(
     }
   }
 
+  // Firestore trackingCode / orderCode query on showcase orders
+  try {
+    const upperClean = clean.replace(/^#+/, '').toUpperCase();
+    const compactClean = upperClean.replace(/\s+/g, '');
+    const candidates = Array.from(new Set([clean, upperClean, compactClean].filter(Boolean)));
+    for (const cand of candidates) {
+      const qSnap = await getDocs(
+        query(
+          collection(db, 'clientOrders'),
+          where('publicShowcase', '==', true),
+          where('trackingCode', '==', cand)
+        )
+      ).catch(() => null);
+      if (qSnap && !qSnap.empty) {
+        const docSnap = qSnap.docs[0];
+        const ord = mapClientOrderDoc(docSnap.id, docSnap.data() as Record<string, unknown>, false);
+        const evSnap = await getDocs(
+          query(
+            collection(db, 'orderTrackingEvents'),
+            where('orderId', '==', ord.id),
+            where('publicVisible', '==', true)
+          )
+        ).catch(() => null);
+        const events = evSnap
+          ? evSnap.docs.map((d) => mapEventDoc(d.id, d.data() as Record<string, unknown>))
+          : [];
+        return { order: ord, events };
+      }
+    }
+  } catch {
+    // ignore optional Firestore query error
+  }
+
   const apiRes = await fetchJsonSafe<{
     found?: boolean;
     order?: Record<string, unknown>;
@@ -1299,6 +1333,19 @@ export async function lookupPublicOrderAndEvents(
         mapEventDoc(String(e.id || ''), e)
       ),
     };
+  }
+
+  // Cross-store fallback: look up Admin Rastreios (localStorage, /api/trackings, Firestore trackings, or seeded)
+  try {
+    const trkRes = await lookupTrackingByCode(clean);
+    if (trkRes.tracking && trkRes.tracking.active) {
+      return trackingRecordToPublicOrderAndEvents(
+        trkRes.tracking as unknown as Record<string, unknown>,
+        localMc.settings || DEFAULT_MEUS_CLIENTES_SETTINGS
+      );
+    }
+  } catch {
+    // ignore cross-store lookup error
   }
 
   const seeded = createSeededMeusClientesState();

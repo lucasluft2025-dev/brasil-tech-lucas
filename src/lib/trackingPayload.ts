@@ -98,9 +98,9 @@ export function sanitizeTrackingCode(raw: string): string {
     .slice(0, 60);
 }
 
-export function normalizeTrackingLookup(raw: string): string {
-  let candidate = raw.trim();
-  const routeMatch = candidate.match(/rastreio\/([^?#/\s]+)/i);
+function extractTrackingLookupRoute(raw: string): string {
+  let candidate = String(raw || '').trim();
+  const routeMatch = candidate.match(/(?:rastreio|meus-clientes\/pedido)\/([^?#/\s]+)/i);
   if (routeMatch && routeMatch[1]) {
     try {
       candidate = decodeURIComponent(routeMatch[1]);
@@ -108,12 +108,38 @@ export function normalizeTrackingLookup(raw: string): string {
       candidate = routeMatch[1];
     }
   }
+  return candidate;
+}
+
+export function normalizeTrackingLookup(raw: string): string {
+  const candidate = extractTrackingLookupRoute(raw);
   return candidate
     .replace(/^#+/, '')
     .replace(/\s+/g, '')
     .toUpperCase()
     .replace(/[^A-Z0-9_-]/g, '')
     .slice(0, 60);
+}
+
+export function compactTrackingKey(raw: string): string {
+  const candidate = extractTrackingLookupRoute(raw);
+  return candidate
+    .replace(/^#+/, '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, 60);
+}
+
+export function trackingCodesMatch(a?: string | null, b?: string | null): boolean {
+  const rawA = String(a || '').trim();
+  const rawB = String(b || '').trim();
+  if (!rawA || !rawB) return false;
+  const sanA = sanitizeTrackingCode(extractTrackingLookupRoute(rawA).replace(/^#+/, ''));
+  const sanB = sanitizeTrackingCode(extractTrackingLookupRoute(rawB).replace(/^#+/, ''));
+  if (sanA.length >= 3 && sanA === sanB) return true;
+  const cmpA = compactTrackingKey(rawA);
+  const cmpB = compactTrackingKey(rawB);
+  return cmpA.length >= 3 && cmpA === cmpB;
 }
 
 export function isValidTrackingCode(code: string): boolean {

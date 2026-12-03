@@ -83,12 +83,14 @@ export function MeusClientesPage({
     order: ClientOrderPublic;
     events: OrderTrackingEvent[];
   } | null>(null);
+  const [resolvingOrder, setResolvingOrder] = useState(false);
   const [lightboxMedia, setLightboxMedia] = useState<ClientMediaItem | null>(null);
 
   // Resolve individual order from loaded list or direct token lookup
   useEffect(() => {
     if (!selectedOrderToken) {
       setDirectResolvedOrder(null);
+      setResolvingOrder(false);
       return;
     }
     const existing = orders.find(
@@ -102,16 +104,21 @@ export function MeusClientesPage({
         order: existing,
         events: events.filter((e) => e.orderId === existing.id),
       });
+      setResolvingOrder(false);
       return;
     }
 
     let active = true;
+    setResolvingOrder(true);
     lookupPublicOrderAndEvents(selectedOrderToken, orders, events)
       .then((res) => {
         if (active) setDirectResolvedOrder(res);
       })
       .catch(() => {
         if (active) setDirectResolvedOrder(null);
+      })
+      .finally(() => {
+        if (active) setResolvingOrder(false);
       });
     return () => {
       active = false;
@@ -219,7 +226,15 @@ export function MeusClientesPage({
           )}
         </div>
 
-        {!activeOrder ? (
+        {!activeOrder && resolvingOrder ? (
+          <div className="rounded-2xl border border-zinc-200 bg-white p-8 sm:p-12 text-center space-y-3">
+            <Truck size={36} className="mx-auto text-lime-500 animate-pulse" />
+            <h1 className="text-xl font-extrabold text-zinc-950">Localizando rastreamento...</h1>
+            <p className="text-sm text-zinc-600 max-w-md mx-auto">
+              Buscando as etapas atualizadas do seu pedido na central Brasil Tech.
+            </p>
+          </div>
+        ) : !activeOrder ? (
           <div className="rounded-2xl border border-zinc-200 bg-white p-8 sm:p-12 text-center space-y-3">
             <Package size={36} className="mx-auto text-zinc-300" />
             <h1 className="text-xl font-extrabold text-zinc-950">Pedido não localizado</h1>

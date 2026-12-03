@@ -58,6 +58,7 @@ import {
 import { LiveTrackingMap } from './LiveTrackingMap';
 import { TrackingDocumentsModal } from './TrackingDocumentsModal';
 import { parseBrMoneyInput } from '../lib/priceParsing';
+import { compactTrackingKey } from '../lib/trackingPayload';
 import {
   downloadDanfePdf,
   downloadShippingLabelPdf,
@@ -366,11 +367,18 @@ export function AdminDashboard({
   const filteredTrackings = useMemo(() => {
     const q = trackingQuery.trim().toLowerCase();
     if (!q) return trackings;
-    return trackings.filter((t) =>
-      `${t.code} ${t.customerLabel} ${t.customerCpf || ''} ${t.maskedCpf || ''} ${t.customerPhone || ''} ${t.productSummary} ${t.cityState} ${t.originCityState || ''} ${t.destinationCityState || ''} ${t.currentLocation || ''} ${t.invoiceNumber || ''} ${t.orderCode}`
-        .toLowerCase()
-        .includes(q)
-    );
+    const compactQ = compactTrackingKey(q);
+    return trackings.filter((t) => {
+      const hay = `${t.code} ${t.customerLabel} ${t.customerCpf || ''} ${t.maskedCpf || ''} ${t.customerPhone || ''} ${t.productSummary} ${t.cityState} ${t.originCityState || ''} ${t.destinationCityState || ''} ${t.currentLocation || ''} ${t.invoiceNumber || ''} ${t.orderCode}`.toLowerCase();
+      if (hay.includes(q)) return true;
+      if (compactQ.length >= 3) {
+        return (
+          compactTrackingKey(t.code).includes(compactQ) ||
+          compactTrackingKey(t.orderCode).includes(compactQ)
+        );
+      }
+      return false;
+    });
   }, [trackings, trackingQuery]);
 
   const openNewProductModal = (template?: MarketplaceProduct) => {
@@ -942,10 +950,13 @@ export function AdminDashboard({
       }
 
       syncSavedTrackingIntoState(saved);
-      const okMsg = saved.active
-        ? `Rastreio ${cleanCode} gerado e salvo ao vivo! NF-e e Etiqueta PDF prontas abaixo.`
-        : `Rastreio ${cleanCode} salvo como oculto.`;
-      setTrackingFormFeedback({ type: 'ok', text: okMsg });
+      const isLocalOnly = saved.syncMode === 'local-only';
+      const okMsg = isLocalOnly
+        ? `Rastreio ${cleanCode} salvo apenas neste navegador. Para liberar a consulta em outros celulares/clientes, faça login com Google Admin ou verifique a conexão com o servidor.`
+        : saved.active
+          ? `Rastreio ${cleanCode} gerado e salvo ao vivo! NF-e, Etiqueta PDF e consulta do cliente já estão disponíveis.`
+          : `Rastreio ${cleanCode} salvo como oculto.`;
+      setTrackingFormFeedback({ type: isLocalOnly ? 'err' : 'ok', text: okMsg });
       onNotify(okMsg);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Erro ao salvar rastreio no servidor.';
@@ -2478,6 +2489,17 @@ export function AdminDashboard({
                     >
                       🏷️ Visualizar Etiqueta
                     </button>
+                    <button
+                      type="button"
+                      className="admin-mini-btn approve"
+                      onClick={() => {
+                        window.location.hash = `#/rastreio/${encodeURIComponent(
+                          lastSavedTrackingForActions.code
+                        )}`;
+                      }}
+                    >
+                      🔎 Abrir Rastreio como Cliente
+                    </button>
                   </div>
                 </div>
               )}
@@ -2562,6 +2584,17 @@ export function AdminDashboard({
                                 }}
                               >
                                 🔗 Link Mapa
+                              </button>
+                              <button
+                                type="button"
+                                className="admin-mini-btn approve"
+                                onClick={() => {
+                                  window.location.hash = `#/rastreio/${encodeURIComponent(
+                                    item.code
+                                  )}`;
+                                }}
+                              >
+                                🔎 Ver como Cliente
                               </button>
                               <button
                                 type="button"

@@ -1173,6 +1173,10 @@ export function OrdersTrackingView({
     setLookupRulesError(false);
     setSearchedCode(clean);
     setLookupNonce((n) => n + 1);
+    const targetHash = `#/rastreio/${encodeURIComponent(clean)}`;
+    if (window.location.hash !== targetHash) {
+      window.history.replaceState({}, '', targetHash);
+    }
   };
 
   const handleTrackingSubmit = (e: FormEvent) => {
@@ -1185,6 +1189,9 @@ export function OrdersTrackingView({
     setSearchedCode(null);
     setFoundTracking(null);
     setLookupRulesError(false);
+    if (window.location.hash.startsWith('#/rastreio/')) {
+      window.history.replaceState({}, '', '#/pedidos');
+    }
   };
 
   return (
