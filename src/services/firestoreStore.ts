@@ -1752,7 +1752,17 @@ export async function updateOrderAdmin(
       deleted: false,
     };
   });
-  broadcastStoreTopic('orders', orderCode);
+  if (
+    isValidTrackingCodeFormat(sanitizeTrackingCodeForAdmin(cleanTracking)) &&
+    cleanTracking.toUpperCase() !== 'AGUARDANDO POSTAGEM' &&
+    cleanTracking.toUpperCase() !== 'AGUARDANDO ENVIO'
+  ) {
+    clearDeletedTrackingMarker(cleanTracking);
+    broadcastStoreTopic('orders', orderCode);
+    broadcastStoreTopic('trackings', cleanTracking);
+  } else {
+    broadcastStoreTopic('orders', orderCode);
+  }
 }
 
 // --- Coupons ---
@@ -2791,7 +2801,14 @@ function writeLocalTracking(item: PersistedTracking): void {
     all[item.code] = item;
     window.localStorage.setItem(LOCAL_TRACKINGS_STORAGE_KEY, JSON.stringify(all));
     const deleted = readDeletedTrackingCodes();
-    if (deleted.delete(item.code.toUpperCase())) {
+    let changedDeleted = deleted.delete(item.code.toUpperCase());
+    for (const del of Array.from(deleted)) {
+      if (trackingCodesMatch(del, item.code)) {
+        deleted.delete(del);
+        changedDeleted = true;
+      }
+    }
+    if (changedDeleted) {
       window.localStorage.setItem(LOCAL_DELETED_TRACKINGS_KEY, JSON.stringify(Array.from(deleted)));
     }
     window.dispatchEvent(new CustomEvent(TRACKING_UPDATED_EVENT, { detail: { code: item.code } }));
@@ -2812,6 +2829,27 @@ function deleteLocalTracking(code: string): void {
     deleted.add(clean);
     window.localStorage.setItem(LOCAL_DELETED_TRACKINGS_KEY, JSON.stringify(Array.from(deleted)));
     window.dispatchEvent(new CustomEvent(TRACKING_UPDATED_EVENT, { detail: { code: clean } }));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function clearDeletedTrackingMarker(rawCode: string): void {
+  if (typeof window === 'undefined') return;
+  const clean = sanitizeTrackingCode(String(rawCode || '').replace(/^#+/, ''));
+  if (!clean) return;
+  try {
+    const deleted = readDeletedTrackingCodes();
+    let changed = deleted.delete(clean.toUpperCase());
+    for (const del of Array.from(deleted)) {
+      if (trackingCodesMatch(del, clean)) {
+        deleted.delete(del);
+        changed = true;
+      }
+    }
+    if (changed) {
+      window.localStorage.setItem(LOCAL_DELETED_TRACKINGS_KEY, JSON.stringify(Array.from(deleted)));
+    }
   } catch {
     // Ignore storage quota errors
   }
@@ -2963,7 +3001,9 @@ async function fetchTrackingFromApi(
   rawQuery: string
 ): Promise<{ ok: boolean; status: number; tracking: PersistedTracking | null }> {
   try {
-    const cleanParam = sanitizeTrackingCode(rawQuery.replace(/^#+/, '')) || rawQuery.trim();
+    const normalized = normalizeTrackingLookup(rawQuery);
+    const cleanParam =
+      normalized || sanitizeTrackingCode(rawQuery.replace(/^#+/, '')) || rawQuery.trim();
     const res = await fetch(`/api/trackings/${encodeURIComponent(cleanParam)}`, {
       cache: 'no-store',
     });
@@ -3019,40 +3059,61 @@ async function fetchMeusClientesTrackingFallback(
     // Fallback to Firestore clientOrders check below
   }
 
-  // Firestore fallback when Node API is unavailable (e.g., static Firebase hosting)
+  // Firestore fallback when Node API is unavailable (single-field queries avoid missing composite index errors)
   try {
-    const candidates = trackingDocCandidates(clean);
-    for (const candidate of candidates) {
-      const qSnap = await getDocs(
-        query(
-          collection(db, 'clientOrders'),
-          where('publicShowcase', '==', true),
-          where('trackingCode', '==', candidate)
-        )
-      ).catch(() => null);
-      if (qSnap && !qSnap.empty) {
-        const docSnap = qSnap.docs[0];
+    const normalizedParam = normalizeTrackingLookup(clean);
+    let matchedOrder: ClientOrderPublic | null = null;
+
+    if (/^[a-zA-Z0-9_-]{6,128}$/.test(normalizedParam)) {
+      const directSnap = await getDoc(doc(db, 'clientOrders', normalizedParam)).catch(() => null);
+      if (directSnap && directSnap.exists()) {
         const ord = sanitizeOrderForPublicView({
-          id: docSnap.id,
-          ...(docSnap.data() as Record<string, unknown>),
+          id: directSnap.id,
+          ...(directSnap.data() as Record<string, unknown>),
         } as ClientOrderPublic & Record<string, unknown>);
-        if (ord.trackingActive) {
-          const evSnap = await getDocs(
-            query(
-              collection(db, 'orderTrackingEvents'),
-              where('orderId', '==', ord.id),
-              where('publicVisible', '==', true)
-            )
-          ).catch(() => null);
-          const events: OrderTrackingEvent[] = evSnap
-            ? evSnap.docs.map((d) => ({
-                id: d.id,
-                ...(d.data() as Omit<OrderTrackingEvent, 'id'>),
-              }))
-            : [];
-          return clientOrderToPersistedTracking(ord, events);
+        if (ord.trackingActive || ord.publicShowcase) {
+          matchedOrder = ord;
         }
       }
+    }
+
+    if (!matchedOrder) {
+      const queries = [
+        query(collection(db, 'clientOrders'), where('publicShowcase', '==', true)),
+        query(collection(db, 'clientOrders'), where('trackingActive', '==', true)),
+      ];
+      for (const qRef of queries) {
+        const qSnap = await getDocs(qRef).catch(() => null);
+        if (qSnap && !qSnap.empty) {
+          for (const docSnap of qSnap.docs) {
+            const ord = sanitizeOrderForPublicView({
+              id: docSnap.id,
+              ...(docSnap.data() as Record<string, unknown>),
+            } as ClientOrderPublic & Record<string, unknown>);
+            if (ord.trackingActive !== false && matchesOrderLookup(ord, clean)) {
+              matchedOrder = ord;
+              break;
+            }
+          }
+        }
+        if (matchedOrder) break;
+      }
+    }
+
+    if (matchedOrder) {
+      const evSnap = await getDocs(
+        query(collection(db, 'orderTrackingEvents'), where('publicVisible', '==', true))
+      ).catch(() => null);
+      const events: OrderTrackingEvent[] = evSnap
+        ? evSnap.docs
+            .map((d) => ({
+              id: d.id,
+              ...(d.data() as Omit<OrderTrackingEvent, 'id'>),
+            }))
+            .filter((ev) => ev.orderId === matchedOrder?.id)
+        : [];
+      const converted = clientOrderToPersistedTracking(matchedOrder, events);
+      return converted.active ? converted : null;
     }
   } catch {
     // Ignore optional Firestore clientOrders fallback failure
@@ -3261,6 +3322,168 @@ export function subscribeLiveTrackingByCode(
     if (typeof window !== 'undefined') {
       window.removeEventListener(TRACKING_UPDATED_EVENT, handleLocalChange);
       window.removeEventListener(STORE_SYNC_EVENT, handleSseTracking);
+      window.removeEventListener('storage', handleLocalChange);
+    }
+  };
+}
+
+export function subscribePublicTrackings(
+  onData: (items: PersistedTracking[]) => void
+): () => void {
+  ensureStoreSyncHub();
+  let disposed = false;
+  let apiReachable = false;
+  let apiList: PersistedTracking[] = [];
+  let fsMcOrders: ClientOrderPublic[] = [];
+  let fsMcEvents: OrderTrackingEvent[] = [];
+
+  const emitMerged = () => {
+    if (disposed) return;
+    const byCode = new Map<string, PersistedTracking>();
+    const deleted = readDeletedTrackingCodes();
+
+    if (!apiReachable) {
+      Object.values(BUILTIN_SEEDED_TRACKINGS).forEach((seed) => {
+        if (seed.active) byCode.set(seed.code, seed);
+      });
+    }
+
+    fsMcOrders.forEach((ord) => {
+      if (!ord || ord.trackingActive === false) return;
+      if (!ord.trackingActive && !ord.publicShowcase) return;
+      const publicOrd = sanitizeOrderForPublicView(ord as ClientOrderPublic & Record<string, unknown>);
+      const events = fsMcEvents.filter((ev) => ev && ev.orderId === ord.id && ev.publicVisible !== false);
+      const converted = clientOrderToPersistedTracking(publicOrd, events);
+      if (converted.code && converted.active) {
+        byCode.set(converted.code.toUpperCase(), converted);
+      }
+    });
+
+    apiList.forEach((item) => {
+      if (item && item.code && item.active) {
+        byCode.set(item.code.toUpperCase(), item);
+      }
+    });
+
+    const localMc = readLocalMcOverlay();
+    const mcDeletedSet = new Set(localMc.deletedOrderIds || []);
+    const mcDeletedEvSet = new Set(localMc.deletedEventIds || []);
+    Object.values(localMc.orders || {}).forEach((ord) => {
+      if (!ord || mcDeletedSet.has(ord.id) || ord.trackingActive === false) return;
+      if (!ord.trackingActive && !ord.publicShowcase) return;
+      const publicOrd = sanitizeOrderForPublicView(
+        ord as ClientOrderPublic & Record<string, unknown>,
+        localMc.settings || undefined
+      );
+      const events = Object.values(localMc.events || {}).filter(
+        (ev): ev is OrderTrackingEvent =>
+          Boolean(
+            ev &&
+              ev.orderId === ord.id &&
+              ev.publicVisible !== false &&
+              !mcDeletedEvSet.has(ev.id)
+          )
+      );
+      const converted = clientOrderToPersistedTracking(publicOrd, events);
+      if (converted.code && converted.active) {
+        byCode.set(converted.code.toUpperCase(), converted);
+      }
+    });
+
+    Object.values(readLocalTrackings()).forEach((localItem) => {
+      if (localItem && localItem.code && localItem.active) {
+        byCode.set(localItem.code.toUpperCase(), localItem);
+      }
+    });
+
+    deleted.forEach((del) => {
+      for (const code of Array.from(byCode.keys())) {
+        if (trackingCodesMatch(code, del)) {
+          byCode.delete(code);
+        }
+      }
+    });
+
+    const sorted = Array.from(byCode.values()).sort((a, b) =>
+      String(b.updatedAtLabel || '').localeCompare(String(a.updatedAtLabel || ''))
+    );
+    onData(sorted);
+  };
+
+  const refresh = async () => {
+    try {
+      const res = await fetch('/api/trackings-public', { cache: 'no-store' });
+      const parsed = await readJsonApiResponse<{ items?: Array<Record<string, unknown>> }>(res);
+      if (res.ok && parsed.isJson && parsed.data) {
+        apiReachable = true;
+        apiList = Array.isArray(parsed.data.items)
+          ? parsed.data.items.map((item) => mapTrackingDoc(String(item.code || ''), item))
+          : [];
+      } else {
+        apiReachable = false;
+      }
+    } catch {
+      apiReachable = false;
+    }
+    emitMerged();
+  };
+
+  refresh();
+
+  const unsubMcOrders = onSnapshot(
+    query(collection(db, 'clientOrders'), where('publicShowcase', '==', true)),
+    (snap) => {
+      fsMcOrders = snap.docs.map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<ClientOrderPublic, 'id'>),
+      }));
+      emitMerged();
+    },
+    () => undefined
+  );
+
+  const unsubMcEvents = onSnapshot(
+    query(collection(db, 'orderTrackingEvents'), where('publicVisible', '==', true)),
+    (snap) => {
+      fsMcEvents = snap.docs.map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<OrderTrackingEvent, 'id'>),
+      }));
+      emitMerged();
+    },
+    () => undefined
+  );
+
+  const handleLocalChange = () => {
+    emitMerged();
+    refresh();
+  };
+  const handleSseTracking = (ev: Event) => {
+    const detail = (ev as CustomEvent<{ topic?: string }>).detail;
+    if (
+      !detail?.topic ||
+      detail.topic === 'trackings' ||
+      detail.topic === 'meus-clientes' ||
+      detail.topic === 'orders'
+    ) {
+      refresh();
+    }
+  };
+  if (typeof window !== 'undefined') {
+    window.addEventListener(TRACKING_UPDATED_EVENT, handleLocalChange);
+    window.addEventListener(STORE_SYNC_EVENT, handleSseTracking);
+    window.addEventListener('bt-meus-clientes-updated', handleLocalChange);
+    window.addEventListener('storage', handleLocalChange);
+  }
+
+  return () => {
+    disposed = true;
+    unsubMcOrders();
+    unsubMcEvents();
+    if (typeof window !== 'undefined') {
+      window.removeEventListener(TRACKING_UPDATED_EVENT, handleLocalChange);
+      window.removeEventListener(STORE_SYNC_EVENT, handleSseTracking);
+      window.removeEventListener('bt-meus-clientes-updated', handleLocalChange);
       window.removeEventListener('storage', handleLocalChange);
     }
   };

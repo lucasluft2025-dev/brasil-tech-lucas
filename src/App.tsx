@@ -91,6 +91,7 @@ import {
 } from './lib/meusClientes';
 import {
   MeusClientesBundleState,
+  lookupPublicOrderAndEvents,
   subscribeMeusClientes,
 } from './services/meusClientesStore';
 
@@ -339,7 +340,82 @@ export default function App() {
       const pathname = window.location.pathname.replace(/\/+$/, '') || '/';
       const h = window.location.hash;
 
-      if (pathname.startsWith('/meus-clientes/pedido/')) {
+      if (h.startsWith('#/') && h !== '#/') {
+        if (pathname !== '/') {
+          window.history.replaceState({}, '', `/${h}`);
+        }
+        if (h.startsWith('#/meus-clientes/pedido/')) {
+          const tok = decodeURIComponent(h.replace('#/meus-clientes/pedido/', '').trim());
+          setMcOrderToken(tok || null);
+          setViewMode(tok ? 'meus-clientes-order' : 'meus-clientes');
+        } else if (h === '#/meus-clientes') {
+          setMcOrderToken(null);
+          setViewMode('meus-clientes');
+        } else if (h === '#/admin/meus-clientes') {
+          setViewMode('admin-meus-clientes');
+        } else if (h.startsWith('#/avaliar/')) {
+          const revTok = decodeURIComponent(h.replace('#/avaliar/', '').trim());
+          setMcReviewToken(revTok || null);
+          setViewMode('review-invite');
+        } else if (h.startsWith('#/produto/')) {
+          const id = Number(h.replace('#/produto/', ''));
+          if (id > 0) {
+            setSelectedProductId(id);
+            setViewMode('product');
+          }
+        } else if (h === '#/iphones') {
+          setViewMode('iphones');
+        } else if (h === '#/android') {
+          setViewMode('android');
+        } else if (h === '#/gamer' || h.startsWith('#/gamer/')) {
+          const slug = h.replace('#/gamer/', '').toLowerCase();
+          if (slug === 'ps2') setGamerSubPage('PlayStation 2');
+          else if (slug === 'ps3') setGamerSubPage('PlayStation 3');
+          else if (slug === 'ps4') setGamerSubPage('PlayStation 4');
+          else if (slug === 'ps5' || slug === 'playstation') setGamerSubPage('PlayStation 5');
+          else if (slug === 'xbox360') setGamerSubPage('Xbox 360');
+          else if (slug === 'xboxone') setGamerSubPage('Xbox One');
+          else if (slug === 'xbox' || slug === 'xboxseries') setGamerSubPage('Xbox Series S e X');
+          else if (slug === 'jogos') setGamerSubPage('Jogos');
+          else if (slug === 'controles') setGamerSubPage('Controles');
+          else if (slug === 'acessorios') setGamerSubPage('Acessórios');
+          else if (slug === 'nintendo') setGamerSubPage('Nintendo');
+          else if (slug === 'pcgamer') setGamerSubPage('PC Gamer');
+          else setGamerSubPage('Todos Gamer');
+          setViewMode('gamer');
+        } else if (h === '#/acessorios') {
+          setViewMode('acessorios');
+        } else if (h === '#/ofertas') {
+          setViewMode('ofertas');
+        } else if (h === '#/lancamentos') {
+          setViewMode('lancamentos');
+        } else if (h === '#/checkout') {
+          setViewMode('checkout');
+        } else if (h === '#/pedidos') {
+          setInitialTrackingCode(undefined);
+          setViewMode('orders');
+        } else if (h.startsWith('#/rastreio/')) {
+          const rawCode = decodeURIComponent(h.replace('#/rastreio/', '').trim());
+          const code = normalizeTrackingLookupInput(rawCode);
+          setInitialTrackingCode(code || undefined);
+          setViewMode('orders');
+        } else if (
+          h === '#/garantia' ||
+          h === '#/reembolso' ||
+          h === '#/politicas' ||
+          h === '#/privacidade'
+        ) {
+          setViewMode('security');
+        } else if (h === '#/entregas' || h.startsWith('#/entregas/')) {
+          const code = h.startsWith('#/entregas/')
+            ? decodeURIComponent(h.replace('#/entregas/', '').trim())
+            : '';
+          setShowcaseOrderCode(code || null);
+          setViewMode('showcase');
+        } else if (h === '#/admin') {
+          setViewMode('admin');
+        }
+      } else if (pathname.startsWith('/meus-clientes/pedido/')) {
         const tok = decodeURIComponent(pathname.replace('/meus-clientes/pedido/', '').trim());
         setMcOrderToken(tok || null);
         setViewMode(tok ? 'meus-clientes-order' : 'meus-clientes');
@@ -348,79 +424,18 @@ export default function App() {
         setViewMode('meus-clientes');
       } else if (pathname === '/admin/meus-clientes') {
         setViewMode('admin-meus-clientes');
+      } else if (pathname.startsWith('/rastreio/')) {
+        const rawCode = decodeURIComponent(pathname.replace('/rastreio/', '').trim());
+        const code = normalizeTrackingLookupInput(rawCode);
+        setInitialTrackingCode(code || undefined);
+        setViewMode('orders');
+      } else if (pathname === '/rastreio' || pathname === '/pedidos') {
+        setInitialTrackingCode(undefined);
+        setViewMode('orders');
       } else if (pathname.startsWith('/avaliar/')) {
         const revTok = decodeURIComponent(pathname.replace('/avaliar/', '').trim());
         setMcReviewToken(revTok || null);
         setViewMode('review-invite');
-      } else if (h.startsWith('#/meus-clientes/pedido/')) {
-        const tok = decodeURIComponent(h.replace('#/meus-clientes/pedido/', '').trim());
-        setMcOrderToken(tok || null);
-        setViewMode(tok ? 'meus-clientes-order' : 'meus-clientes');
-      } else if (h === '#/meus-clientes') {
-        setMcOrderToken(null);
-        setViewMode('meus-clientes');
-      } else if (h === '#/admin/meus-clientes') {
-        setViewMode('admin-meus-clientes');
-      } else if (h.startsWith('#/avaliar/')) {
-        const revTok = decodeURIComponent(h.replace('#/avaliar/', '').trim());
-        setMcReviewToken(revTok || null);
-        setViewMode('review-invite');
-      } else if (h.startsWith('#/produto/')) {
-        const id = Number(h.replace('#/produto/', ''));
-        if (id > 0) {
-          setSelectedProductId(id);
-          setViewMode('product');
-        }
-      } else if (h === '#/iphones') {
-        setViewMode('iphones');
-      } else if (h === '#/android') {
-        setViewMode('android');
-      } else if (h === '#/gamer' || h.startsWith('#/gamer/')) {
-        const slug = h.replace('#/gamer/', '').toLowerCase();
-        if (slug === 'ps2') setGamerSubPage('PlayStation 2');
-        else if (slug === 'ps3') setGamerSubPage('PlayStation 3');
-        else if (slug === 'ps4') setGamerSubPage('PlayStation 4');
-        else if (slug === 'ps5' || slug === 'playstation') setGamerSubPage('PlayStation 5');
-        else if (slug === 'xbox360') setGamerSubPage('Xbox 360');
-        else if (slug === 'xboxone') setGamerSubPage('Xbox One');
-        else if (slug === 'xbox' || slug === 'xboxseries') setGamerSubPage('Xbox Series S e X');
-        else if (slug === 'jogos') setGamerSubPage('Jogos');
-        else if (slug === 'controles') setGamerSubPage('Controles');
-        else if (slug === 'acessorios') setGamerSubPage('Acessórios');
-        else if (slug === 'nintendo') setGamerSubPage('Nintendo');
-        else if (slug === 'pcgamer') setGamerSubPage('PC Gamer');
-        else setGamerSubPage('Todos Gamer');
-        setViewMode('gamer');
-      } else if (h === '#/acessorios') {
-        setViewMode('acessorios');
-      } else if (h === '#/ofertas') {
-        setViewMode('ofertas');
-      } else if (h === '#/lancamentos') {
-        setViewMode('lancamentos');
-      } else if (h === '#/checkout') {
-        setViewMode('checkout');
-      } else if (h === '#/pedidos') {
-        setInitialTrackingCode(undefined);
-        setViewMode('orders');
-      } else if (h.startsWith('#/rastreio/')) {
-        const code = decodeURIComponent(h.replace('#/rastreio/', '').trim()).toUpperCase();
-        setInitialTrackingCode(code || undefined);
-        setViewMode('orders');
-      } else if (
-        h === '#/garantia' ||
-        h === '#/reembolso' ||
-        h === '#/politicas' ||
-        h === '#/privacidade'
-      ) {
-        setViewMode('security');
-      } else if (h === '#/entregas' || h.startsWith('#/entregas/')) {
-        const code = h.startsWith('#/entregas/')
-          ? decodeURIComponent(h.replace('#/entregas/', '').trim())
-          : '';
-        setShowcaseOrderCode(code || null);
-        setViewMode('showcase');
-      } else if (h === '#/admin') {
-        setViewMode('admin');
       } else if (h === '' || h === '#/' || h === '#') {
         setViewMode('home');
         setSelectedProductId(null);
@@ -792,6 +807,7 @@ export default function App() {
       navigateView('orders');
       return;
     }
+    resetFriendlyPathToRootIfNeeded();
     setInitialTrackingCode(clean);
     setViewMode('orders');
     window.location.hash = `#/rastreio/${encodeURIComponent(clean)}`;
@@ -804,6 +820,7 @@ export default function App() {
       navigateView('showcase');
       return;
     }
+    resetFriendlyPathToRootIfNeeded();
     setShowcaseOrderCode(clean);
     setViewMode('showcase');
     window.location.hash = `#/entregas/${encodeURIComponent(clean)}`;
@@ -1022,40 +1039,139 @@ export default function App() {
         onSearchInputChange={(val) => {
           setSearchInput(val);
           setSearchTerm(val.toLowerCase().trim());
-          if (val.trim().length > 0 && viewMode !== 'home') {
+          if (
+            val.trim().length > 0 &&
+            viewMode !== 'home' &&
+            viewMode !== 'orders' &&
+            viewMode !== 'meus-clientes' &&
+            viewMode !== 'meus-clientes-order'
+          ) {
             setViewMode('home');
           }
         }}
+        onTrackSearch={(rawQuery) => {
+          const trimmed = rawQuery.trim();
+          const compactCandidate = normalizeTrackingLookupInput(trimmed);
+          setSearchInput('');
+          setSearchTerm('');
+          void Promise.all([
+            lookupTrackingByCode(trimmed).catch(() => ({ tracking: null })),
+            lookupPublicOrderAndEvents(trimmed, mcBundle.orders, mcBundle.events).catch(
+              () => null
+            ),
+          ]).then(([trkRes, mcRes]) => {
+            if (trkRes.tracking && trkRes.tracking.active) {
+              openTrackingCode(trkRes.tracking.code);
+              return;
+            }
+            if (mcRes) {
+              openMcOrder(mcRes.order.publicToken || mcRes.order.id);
+              return;
+            }
+            const orderMatch = orders.find(
+              (o) =>
+                (o.trackingCode &&
+                  normalizeTrackingLookupInput(o.trackingCode) === compactCandidate) ||
+                normalizeTrackingLookupInput(o.code) === compactCandidate
+            );
+            if (orderMatch) {
+              openTrackingCode(orderMatch.trackingCode || orderMatch.code);
+              return;
+            }
+            openTrackingCode(compactCandidate || trimmed);
+          });
+        }}
         onSubmitSearch={(rawQuery) => {
-          const compactCandidate = rawQuery
-            .trim()
-            .replace(/^#+/, '')
-            .replace(/\s+/g, '')
-            .toUpperCase();
-          if (
-            /(?:rastreio|meus-clientes\/pedido)\/[^?#/\s]+/i.test(rawQuery) ||
-            /^\/?BT[A-Z0-9_-]{3,}$/i.test(compactCandidate)
-          ) {
-            openTrackingCode(rawQuery);
+          const trimmed = rawQuery.trim();
+          if (!trimmed) {
+            setSearchTerm('');
+            setOnlyFavorites(false);
+            setViewMode('home');
+            scrollTopInstant();
             return;
           }
-          setSearchTerm(rawQuery.toLowerCase());
+
+          const routeMatch = trimmed.match(/(?:rastreio|meus-clientes\/pedido)\/([^?#/\s]+)/i);
+          if (routeMatch && routeMatch[1]) {
+            setSearchInput('');
+            setSearchTerm('');
+            if (/meus-clientes\/pedido/i.test(trimmed)) {
+              openMcOrder(routeMatch[1]);
+            } else {
+              openTrackingCode(routeMatch[1]);
+            }
+            return;
+          }
+
+          const compactCandidate = normalizeTrackingLookupInput(trimmed);
+          const tokenCount = trimmed.replace(/^#+/, '').split(/\s+/).filter(Boolean).length;
+          const isCodeCandidate =
+            tokenCount >= 1 &&
+            tokenCount <= 5 &&
+            compactCandidate.length >= 3 &&
+            /^[A-Z0-9_-]{3,60}$/.test(compactCandidate);
+
+          const hasCatalogProductHit = catalogProducts.some((p) =>
+            `${p.name} ${p.cat} ${p.brand || ''} ${p.storage || ''}`
+              .toLowerCase()
+              .includes(trimmed.toLowerCase())
+          );
+
+          const shouldTryTrackingFirst =
+            isCodeCandidate &&
+            (/\d/.test(compactCandidate) ||
+              /^(BT|MC|TRK|ABX)/i.test(compactCandidate) ||
+              !hasCatalogProductHit);
+
+          if (shouldTryTrackingFirst) {
+            void Promise.all([
+              lookupTrackingByCode(trimmed).catch(() => ({ tracking: null })),
+              lookupPublicOrderAndEvents(trimmed, mcBundle.orders, mcBundle.events).catch(
+                () => null
+              ),
+            ]).then(([trkRes, mcRes]) => {
+              if (trkRes.tracking && trkRes.tracking.active) {
+                setSearchInput('');
+                setSearchTerm('');
+                openTrackingCode(trkRes.tracking.code);
+                return;
+              }
+              if (mcRes) {
+                setSearchInput('');
+                setSearchTerm('');
+                openMcOrder(mcRes.order.publicToken || mcRes.order.id);
+                return;
+              }
+              const orderMatch = orders.find(
+                (o) =>
+                  (o.trackingCode &&
+                    normalizeTrackingLookupInput(o.trackingCode) === compactCandidate) ||
+                  normalizeTrackingLookupInput(o.code) === compactCandidate
+              );
+              if (orderMatch) {
+                setSearchInput('');
+                setSearchTerm('');
+                openTrackingCode(orderMatch.trackingCode || orderMatch.code);
+                return;
+              }
+              if (!hasCatalogProductHit && /\d/.test(compactCandidate)) {
+                setSearchInput('');
+                setSearchTerm('');
+                openTrackingCode(compactCandidate);
+                return;
+              }
+              setSearchTerm(trimmed.toLowerCase());
+              setOnlyFavorites(false);
+              setViewMode('home');
+              scrollTopInstant();
+            });
+            return;
+          }
+
+          setSearchTerm(trimmed.toLowerCase());
           setOnlyFavorites(false);
           setViewMode('home');
           scrollTopInstant();
-
-          // Auto-resolve non-BT tracking codes (e.g. ABX935969AR, Correios, Jadlog, etc.)
-          if (/^[A-Z0-9_-]{5,32}$/.test(compactCandidate) && /\d/.test(compactCandidate)) {
-            void lookupTrackingByCode(rawQuery)
-              .then((res) => {
-                if (res.tracking && res.tracking.active) {
-                  setSearchInput('');
-                  setSearchTerm('');
-                  openTrackingCode(res.tracking.code);
-                }
-              })
-              .catch(() => undefined);
-          }
         }}
         onOpenProduct={openProduct}
         onNavigate={handleHeaderNavigate}
@@ -1141,6 +1257,7 @@ export default function App() {
                   onBackToStore={() => goHome()}
                   onOpenOrdersShowcase={() => navigateView('showcase')}
                   onOpenMeusClientesAdmin={() => navigateView('admin-meus-clientes')}
+                  onOpenTrackingAsCustomer={openTrackingCode}
                   onNotify={showToast}
                 />
               )

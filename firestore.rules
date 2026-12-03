@@ -770,7 +770,9 @@ service cloud.firestore {
         || existing().trackingActive == true
         || isAdmin()
       );
-      allow list: if resource.data.publicShowcase == true || isBootstrappedAdmin();
+      allow list: if resource.data.publicShowcase == true
+        || resource.data.trackingActive == true
+        || isBootstrappedAdmin();
       allow create: if isAdmin()
         && isValidId(orderId)
         && isValidClientOrder(incoming())

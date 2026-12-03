@@ -43,13 +43,26 @@ import {
   isBootstrappedAdminUser,
 } from '../lib/firebase';
 import { mutateLocalMcOverlay, readLocalMcOverlay } from '../lib/localAdminStore';
-import { fetchAdminWithAuthRetry, getAdminAuthHeaders, lookupTrackingByCode } from './firestoreStore';
+import {
+  clearDeletedTrackingMarker,
+  fetchAdminWithAuthRetry,
+  getAdminAuthHeaders,
+  lookupTrackingByCode,
+} from './firestoreStore';
+import {
+  buildTrackingWriteBundle,
+  isValidTrackingCode,
+  normalizeTrackingLookup,
+  sanitizeTrackingCode,
+} from '../lib/trackingPayload';
 
 export const MEUS_CLIENTES_SYNC_EVENT = 'bt-meus-clientes-sync';
 
 function broadcastMeusClientesSync(): void {
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent(MEUS_CLIENTES_SYNC_EVENT));
+    window.dispatchEvent(new CustomEvent('bt-meus-clientes-updated'));
+    window.dispatchEvent(new CustomEvent('bt-tracking-updated'));
   }
 }
 
@@ -500,7 +513,12 @@ export function subscribeMeusClientes(
   };
   const handleStoreEvent = (ev: Event) => {
     const detail = (ev as CustomEvent<{ topic?: string }>).detail;
-    if (!detail?.topic || detail.topic === 'meus-clientes') {
+    if (
+      !detail?.topic ||
+      detail.topic === 'meus-clientes' ||
+      detail.topic === 'trackings' ||
+      detail.topic === 'orders'
+    ) {
       emitMerged();
       refreshFromApi();
     }
@@ -706,11 +724,14 @@ export async function saveClientOrderAdmin(
   const orderId = (input.id || generateOpaquePublicToken('mc')).trim();
   const reviewToken = (input.existingReviewToken || generateOpaquePublicToken('rev')).trim();
   const nowStr = new Date().toLocaleDateString('pt-BR');
+  const rawOrderCode = input.orderCode.trim().toUpperCase().slice(0, 40);
+  const safeOrderCode =
+    rawOrderCode.length >= 2 ? rawOrderCode : `BT-${orderId.slice(-5).toUpperCase()}`;
 
   const orderDoc: ClientOrderPublic = {
     id: orderId,
     publicToken: orderId,
-    orderCode: input.orderCode.trim().toUpperCase().slice(0, 40),
+    orderCode: safeOrderCode,
     productId: Number(input.productId || 0),
     productName: input.productName.trim().slice(0, 200),
     productImage: String(input.productImage || '').trim().slice(0, 500),
@@ -807,7 +828,62 @@ export async function saveClientOrderAdmin(
         // local overlay ensures owner save succeeds
       }
     }
+
+    const cleanTracking = sanitizeTrackingCode(orderDoc.trackingCode);
+    if (isValidTrackingCode(cleanTracking)) {
+      try {
+        const mappedStatusStep = Math.min(
+          4,
+          Math.max(0, Math.round((Number(orderDoc.currentStage || 0) * 4) / 13))
+        );
+        const trackingBundle = buildTrackingWriteBundle({
+          code: cleanTracking,
+          orderCode: orderDoc.orderCode,
+          customerLabel: orderDoc.customerLabel || 'Cliente Verificado',
+          customerCpf: privateDoc.customerCpf,
+          customerPhone: privateDoc.customerPhone,
+          customerAddress: privateDoc.fullAddress,
+          customerCep: privateDoc.cep,
+          productSummary: orderDoc.productName,
+          cityState: orderDoc.cityState || 'Brasil',
+          originCityState: 'São Paulo - SP',
+          destinationCityState: orderDoc.cityState || 'Brasil',
+          currentLocation: orderDoc.cityState || 'São Paulo - SP',
+          orderTotal: privateDoc.orderTotal,
+          shippingLabel: orderDoc.carrierName || 'Brasil Tech Express',
+          estimatedDelivery: orderDoc.estimatedDelivery,
+          statusStep: mappedStatusStep,
+          statusNote: orderDoc.estimatedDelivery
+            ? `Previsão de entrega: ${orderDoc.estimatedDelivery}`
+            : 'Objeto em acompanhamento logístico.',
+          active: orderDoc.trackingActive,
+        });
+        const trkRef = doc(db, 'trackings', cleanTracking);
+        const trkPrivRef = doc(db, 'trackings', cleanTracking, 'private', 'details');
+        const trkSnap = await getDoc(trkRef).catch(() => null);
+        const trkBatch = writeBatch(db);
+        trkBatch.set(trkRef, {
+          code: cleanTracking,
+          ...trackingBundle.publicData,
+          createdAtLabel: trackingBundle.tracking.createdAtLabel,
+          createdAt: trkSnap?.exists()
+            ? trkSnap.data()?.createdAt || serverTimestamp()
+            : serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        trkBatch.set(trkPrivRef, {
+          ...trackingBundle.privateData,
+          updatedAt: serverTimestamp(),
+        });
+        await trkBatch.commit();
+      } catch {
+        // Optional Firestore cross-mirror failure is non-blocking
+      }
+    }
   }
+
+  clearDeletedTrackingMarker(orderDoc.trackingCode);
+  clearDeletedTrackingMarker(orderDoc.orderCode);
 
   mutateLocalMcOverlay((draft) => {
     draft.orders[orderId] = orderDoc;
@@ -1252,64 +1328,61 @@ export async function lookupPublicOrderAndEvents(
     };
   }
 
-  const localMatch = loadedOrders.find((o) => matchesOrderLookup(o, clean));
+  const localMatch = loadedOrders.find(
+    (o) => (o.trackingActive || o.publicShowcase) && matchesOrderLookup(o, clean)
+  );
   if (localMatch) {
     const events = loadedEvents.filter((e) => e.orderId === localMatch.id);
     return { order: localMatch, events };
   }
 
   // Exact-token Firestore getDoc (works even for trackingActive orders not on public showcase)
-  if (/^[a-zA-Z0-9_-]{8,128}$/.test(clean)) {
+  const normIdCandidate = normalizeTrackingLookup(clean) || sanitizeTrackingCode(clean);
+  if (/^[a-zA-Z0-9_-]{8,128}$/.test(normIdCandidate)) {
     try {
-      const snap = await getDoc(doc(db, 'clientOrders', clean));
+      const snap = await getDoc(doc(db, 'clientOrders', normIdCandidate));
       if (snap.exists()) {
         const ord = mapClientOrderDoc(snap.id, snap.data() as Record<string, unknown>, false);
         if (ord.trackingActive || ord.publicShowcase) {
           const evSnap = await getDocs(
-            query(
-              collection(db, 'orderTrackingEvents'),
-              where('orderId', '==', ord.id),
-              where('publicVisible', '==', true)
-            )
+            query(collection(db, 'orderTrackingEvents'), where('publicVisible', '==', true))
           ).catch(() => null);
           const events = evSnap
-            ? evSnap.docs.map((d) => mapEventDoc(d.id, d.data() as Record<string, unknown>))
+            ? evSnap.docs
+                .map((d) => mapEventDoc(d.id, d.data() as Record<string, unknown>))
+                .filter((ev) => ev.orderId === ord.id)
             : [];
           return { order: ord, events };
         }
       }
     } catch {
-      // fallback to API lookup
+      // fallback to query / API lookup
     }
   }
 
-  // Firestore trackingCode / orderCode query on showcase orders
+  // Firestore trackingCode / orderCode query on showcase and active-tracking orders
   try {
-    const upperClean = clean.replace(/^#+/, '').toUpperCase();
-    const compactClean = upperClean.replace(/\s+/g, '');
-    const candidates = Array.from(new Set([clean, upperClean, compactClean].filter(Boolean)));
-    for (const cand of candidates) {
-      const qSnap = await getDocs(
-        query(
-          collection(db, 'clientOrders'),
-          where('publicShowcase', '==', true),
-          where('trackingCode', '==', cand)
-        )
-      ).catch(() => null);
+    const queries = [
+      query(collection(db, 'clientOrders'), where('publicShowcase', '==', true)),
+      query(collection(db, 'clientOrders'), where('trackingActive', '==', true)),
+    ];
+    for (const qRef of queries) {
+      const qSnap = await getDocs(qRef).catch(() => null);
       if (qSnap && !qSnap.empty) {
-        const docSnap = qSnap.docs[0];
-        const ord = mapClientOrderDoc(docSnap.id, docSnap.data() as Record<string, unknown>, false);
-        const evSnap = await getDocs(
-          query(
-            collection(db, 'orderTrackingEvents'),
-            where('orderId', '==', ord.id),
-            where('publicVisible', '==', true)
-          )
-        ).catch(() => null);
-        const events = evSnap
-          ? evSnap.docs.map((d) => mapEventDoc(d.id, d.data() as Record<string, unknown>))
-          : [];
-        return { order: ord, events };
+        for (const docSnap of qSnap.docs) {
+          const ord = mapClientOrderDoc(docSnap.id, docSnap.data() as Record<string, unknown>, false);
+          if (ord.trackingActive !== false && matchesOrderLookup(ord, clean)) {
+            const evSnap = await getDocs(
+              query(collection(db, 'orderTrackingEvents'), where('publicVisible', '==', true))
+            ).catch(() => null);
+            const events = evSnap
+              ? evSnap.docs
+                  .map((d) => mapEventDoc(d.id, d.data() as Record<string, unknown>))
+                  .filter((ev) => ev.orderId === ord.id)
+              : [];
+            return { order: ord, events };
+          }
+        }
       }
     }
   } catch {

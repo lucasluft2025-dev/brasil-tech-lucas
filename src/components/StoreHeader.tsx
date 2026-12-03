@@ -37,6 +37,7 @@ interface StoreHeaderProps {
   searchInput: string;
   onSearchInputChange: (val: string) => void;
   onSubmitSearch: (term: string) => void;
+  onTrackSearch?: (term: string) => void;
   onOpenProduct: (id: number) => void;
   onNavigate: (dest: NavDestination) => void;
   activeNav: NavDestination;
@@ -71,6 +72,7 @@ export function StoreHeader({
   searchInput,
   onSearchInputChange,
   onSubmitSearch,
+  onTrackSearch,
   onOpenProduct,
   onNavigate,
   activeNav,
@@ -90,6 +92,16 @@ export function StoreHeader({
   const [searchFocused, setSearchFocused] = useState(false);
   const blurTimeoutRef = useRef<number | null>(null);
   const mobileSearchInputRef = useRef<HTMLInputElement | null>(null);
+
+  const looksLikeTrackingQuery = useMemo(() => {
+    const trimmed = searchInput.trim();
+    if (trimmed.length < 3) return false;
+    if (/(?:rastreio|meus-clientes\/pedido)\//i.test(trimmed)) return true;
+    const tokenCount = trimmed.replace(/^#+/, '').split(/\s+/).filter(Boolean).length;
+    if (tokenCount > 5) return false;
+    const compact = trimmed.replace(/^#+/, '').replace(/\s+/g, '').toUpperCase();
+    return /^[A-Z0-9_-]{3,60}$/.test(compact) && (/\d/.test(compact) || /^(BT|MC|TRK|ABX)/i.test(compact));
+  }, [searchInput]);
 
   const suggestions = useMemo(() => {
     const q = searchInput.trim().toLowerCase();
@@ -251,8 +263,32 @@ export function StoreHeader({
                 </button>
               </form>
 
-              {searchFocused && suggestions.length > 0 && (
+              {searchFocused && (suggestions.length > 0 || looksLikeTrackingQuery) && (
                 <div className="absolute left-0 right-0 top-[calc(100%+6px)] bg-white border border-zinc-200 rounded-xl shadow-xl z-50 overflow-hidden">
+                  {looksLikeTrackingQuery && (
+                    <button
+                      type="button"
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        setSearchFocused(false);
+                        (onTrackSearch || onSubmitSearch)(searchInput.trim());
+                      }}
+                      className="w-full px-3.5 py-2.5 flex items-center gap-3 bg-lime-50/70 hover:bg-lime-100/80 text-left border-b border-zinc-200"
+                    >
+                      <Package size={16} className="text-lime-700 shrink-0" />
+                      <div className="flex-1 min-w-0">
+                        <div className="text-xs font-extrabold text-zinc-950 truncate">
+                          Rastrear código / pedido: {searchInput.trim().toUpperCase()}
+                        </div>
+                        <div className="text-[11px] text-zinc-600">
+                          Abrir acompanhamento ao vivo e linha do tempo
+                        </div>
+                      </div>
+                      <span className="text-[11px] font-bold text-lime-800 shrink-0">
+                        Rastrear →
+                      </span>
+                    </button>
+                  )}
                   {suggestions.map((item) => (
                     <button
                       key={item.id}
@@ -394,8 +430,28 @@ export function StoreHeader({
                 </button>
               </form>
 
-              {suggestions.length > 0 && (
+              {(suggestions.length > 0 || looksLikeTrackingQuery) && (
                 <div className="mt-2 bg-white border border-zinc-200 rounded-xl shadow-lg overflow-hidden">
+                  {looksLikeTrackingQuery && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMobileSearchOpen(false);
+                        (onTrackSearch || onSubmitSearch)(searchInput.trim());
+                      }}
+                      className="w-full px-3 py-2.5 flex items-center gap-3 bg-lime-50/70 hover:bg-lime-100/80 text-left border-b border-zinc-200"
+                    >
+                      <Package size={15} className="text-lime-700 shrink-0" />
+                      <div className="flex-1 min-w-0">
+                        <div className="text-xs font-extrabold text-zinc-950 truncate">
+                          Rastrear código / pedido: {searchInput.trim().toUpperCase()}
+                        </div>
+                      </div>
+                      <span className="text-[11px] font-bold text-lime-800 shrink-0">
+                        Rastrear →
+                      </span>
+                    </button>
+                  )}
                   {suggestions.map((item) => (
                     <button
                       key={item.id}

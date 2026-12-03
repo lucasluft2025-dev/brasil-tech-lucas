@@ -95,13 +95,41 @@ test('builtin ABX935969AR tracking contains requested Xbox Series S, Santo AndrÃ
 });
 
 test('compactTrackingKey and trackingCodesMatch match codes regardless of spaces, hyphens, #, or URL prefix', async () => {
-  const { compactTrackingKey, trackingCodesMatch } = await import('./trackingPayload');
+  const { compactTrackingKey, normalizeTrackingLookup, trackingCodesMatch } = await import(
+    './trackingPayload'
+  );
   assert.equal(compactTrackingKey(' #abx 935-969 ar '), 'ABX935969AR');
   assert.equal(
     compactTrackingKey('https://site.com/#/rastreio/BT-849-201BR'),
     'BT849201BR'
   );
+  assert.equal(
+    normalizeTrackingLookup('https://brasiltech.com/meus-clientes/pedido/abx935969ar?foo=1'),
+    'ABX935969AR'
+  );
+  assert.equal(normalizeTrackingLookup(' #abc '), 'ABC');
   assert.equal(trackingCodesMatch('BT-849-201BR', 'bt 849 201 br'), true);
   assert.equal(trackingCodesMatch('ABX935969AR', '#abx935969ar'), true);
+  assert.equal(trackingCodesMatch('ABC', 'abc'), true);
   assert.equal(trackingCodesMatch('ABX935969AR', 'WRONG123'), false);
 });
+
+test('adminSession helpers validate owner credentials and reject unauthorized emails or tokens', async () => {
+  const {
+    createVerifiedAdminSessionToken,
+    isValidAdminSessionToken,
+    validateAdminPasswordLogin,
+  } = await import('./adminSession');
+
+  assert.equal(validateAdminPasswordLogin('brasilgames@gmail.com', 'Adriana2026'), true);
+  assert.equal(validateAdminPasswordLogin('luft446@gmail.com', 'Adriana2026'), true);
+  assert.equal(validateAdminPasswordLogin('visitor@example.com', 'Adriana2026'), false);
+  assert.equal(validateAdminPasswordLogin('brasilgames@gmail.com', 'wrong'), false);
+
+  const token = createVerifiedAdminSessionToken('brasilgames@gmail.com', 'Adriana2026');
+  assert.ok(token);
+  assert.equal(isValidAdminSessionToken(token), true);
+  assert.equal(isValidAdminSessionToken('btadm_forged'), false);
+  assert.equal(isValidAdminSessionToken(null), false);
+});
+

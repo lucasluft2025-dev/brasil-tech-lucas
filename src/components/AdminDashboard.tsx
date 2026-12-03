@@ -29,6 +29,7 @@ import {
   adjustProductStockAdmin,
   answerQuestionAdmin,
   buildTrackingWhatsAppMessage,
+  clearDeletedTrackingMarker,
   deductOrderStockAdmin,
   defaultProgressFromStep,
   deleteCouponAdmin,
@@ -88,6 +89,7 @@ interface AdminDashboardProps {
   onBackToStore: () => void;
   onOpenOrdersShowcase?: () => void;
   onOpenMeusClientesAdmin?: () => void;
+  onOpenTrackingAsCustomer?: (trackingCode: string) => void;
   onNotify: (msg: string) => void;
 }
 
@@ -107,6 +109,7 @@ export function AdminDashboard({
   onBackToStore,
   onOpenOrdersShowcase,
   onOpenMeusClientesAdmin,
+  onOpenTrackingAsCustomer,
   onNotify,
 }: AdminDashboardProps) {
   const [tab, setTab] = useState<AdminTab>('overview');
@@ -1935,6 +1938,66 @@ export function AdminDashboard({
                             setBusy(true);
                             try {
                               await updateOrderAdmin(order.code, draft);
+                              const cleanTrk = sanitizeTrackingCodeForAdmin(draft.trackingCode);
+                              if (
+                                isValidTrackingCodeFormat(cleanTrk) &&
+                                cleanTrk !== 'AGUARDANDO-POSTAGEM' &&
+                                cleanTrk !== 'AGUARDANDO-ENVIO' &&
+                                cleanTrk !== 'AGUARDANDO'
+                              ) {
+                                const existingTrk = trackings.find(
+                                  (t) => t.code.toUpperCase() === cleanTrk
+                                );
+                                const savedTrk = await upsertTrackingAdmin({
+                                  code: cleanTrk,
+                                  orderCode: order.code,
+                                  customerLabel:
+                                    existingTrk?.customerLabel || order.customerName,
+                                  customerCpf: existingTrk?.customerCpf || order.customerCpf,
+                                  customerPhone:
+                                    existingTrk?.customerPhone || order.customerPhone,
+                                  customerAddress:
+                                    existingTrk?.customerAddress || order.address,
+                                  customerCep: existingTrk?.customerCep || order.cep,
+                                  orderTotal: existingTrk?.orderTotal || order.total,
+                                  weightKg: existingTrk?.weightKg || 1.2,
+                                  invoiceNumber: existingTrk?.invoiceNumber,
+                                  originCityState: existingTrk?.originCityState || 'São Paulo - SP',
+                                  destinationCityState:
+                                    existingTrk?.destinationCityState ||
+                                    order.cityState ||
+                                    'São Paulo - SP',
+                                  currentLocation:
+                                    existingTrk?.currentLocation ||
+                                    (draft.statusStep >= 4
+                                      ? existingTrk?.destinationCityState || order.cityState
+                                      : existingTrk?.originCityState || 'São Paulo - SP'),
+                                  routeProgress:
+                                    existingTrk?.routeProgress ??
+                                    defaultProgressFromStep(draft.statusStep),
+                                  productSummary:
+                                    existingTrk?.productSummary ||
+                                    order.items
+                                      .map((it) => `${it.qty}x ${it.name}`)
+                                      .join(', ')
+                                      .slice(0, 240) ||
+                                    `Pedido ${order.code}`,
+                                  cityState:
+                                    existingTrk?.cityState || order.cityState || 'São Paulo - SP',
+                                  shippingLabel:
+                                    existingTrk?.shippingLabel ||
+                                    order.shippingLabel ||
+                                    'Entrega Padrão Brasil Tech',
+                                  estimatedDelivery: existingTrk?.estimatedDelivery || '',
+                                  statusStep: draft.statusStep,
+                                  statusNote:
+                                    existingTrk?.statusNote ||
+                                    STATUS_LABELS[draft.statusStep] ||
+                                    'Objeto em acompanhamento',
+                                  active: existingTrk ? existingTrk.active : true,
+                                });
+                                syncSavedTrackingIntoState(savedTrk);
+                              }
                               onNotify(`Pedido ${order.code} atualizado no site!`);
                             } catch (err) {
                               onNotify(err instanceof Error ? err.message : 'Erro ao salvar pedido.');
@@ -2007,6 +2070,26 @@ export function AdminDashboard({
                         >
                           📍 Gerar / Liberar Rastreio
                         </button>
+                        {isValidTrackingCodeFormat(sanitizeTrackingCodeForAdmin(draft.trackingCode)) &&
+                          !['AGUARDANDO-POSTAGEM', 'AGUARDANDO-ENVIO', 'AGUARDANDO'].includes(
+                            sanitizeTrackingCodeForAdmin(draft.trackingCode)
+                          ) && (
+                            <button
+                              type="button"
+                              className="admin-mini-btn"
+                              onClick={() => {
+                                const code = sanitizeTrackingCodeForAdmin(draft.trackingCode);
+                                clearDeletedTrackingMarker(code);
+                                if (onOpenTrackingAsCustomer) {
+                                  onOpenTrackingAsCustomer(code);
+                                } else {
+                                  window.location.hash = `#/rastreio/${encodeURIComponent(code)}`;
+                                }
+                              }}
+                            >
+                              🔎 Ver Rastreio no Site
+                            </button>
+                          )}
                         <button
                           type="button"
                           className="admin-mini-btn"
@@ -2493,9 +2576,12 @@ export function AdminDashboard({
                       type="button"
                       className="admin-mini-btn approve"
                       onClick={() => {
-                        window.location.hash = `#/rastreio/${encodeURIComponent(
-                          lastSavedTrackingForActions.code
-                        )}`;
+                        const code = lastSavedTrackingForActions.code;
+                        if (onOpenTrackingAsCustomer) {
+                          onOpenTrackingAsCustomer(code);
+                        } else {
+                          window.location.hash = `#/rastreio/${encodeURIComponent(code)}`;
+                        }
                       }}
                     >
                       🔎 Abrir Rastreio como Cliente
@@ -2589,9 +2675,13 @@ export function AdminDashboard({
                                 type="button"
                                 className="admin-mini-btn approve"
                                 onClick={() => {
-                                  window.location.hash = `#/rastreio/${encodeURIComponent(
-                                    item.code
-                                  )}`;
+                                  if (onOpenTrackingAsCustomer) {
+                                    onOpenTrackingAsCustomer(item.code);
+                                  } else {
+                                    window.location.hash = `#/rastreio/${encodeURIComponent(
+                                      item.code
+                                    )}`;
+                                  }
                                 }}
                               >
                                 🔎 Ver como Cliente

@@ -1,16 +1,16 @@
 import {
-  ClientMediaItem,
-  ClientOrderPrivateDetails,
-  ClientOrderPublic,
-  ClientReviewRecord,
+  type ClientMediaItem,
+  type ClientOrderPrivateDetails,
+  type ClientOrderPublic,
+  type ClientReviewRecord,
   DEFAULT_MEUS_CLIENTES_SETTINGS,
-  MeusClientesOrderStatusKey,
-  MeusClientesSettings,
-  OrderTrackingEvent,
+  type MeusClientesOrderStatusKey,
+  type MeusClientesSettings,
+  type OrderTrackingEvent,
   THIRTEEN_TRACKING_STAGES,
   inferStatusCategoryFromStage,
   toPublicCustomerInitials,
-} from './meusClientes';
+} from './meusClientes.ts';
 
 export interface SeededMeusClientesDataset {
   seeded: boolean;

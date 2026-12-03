@@ -1,8 +1,8 @@
 import {
-  NormalizedTrackingData,
+  type NormalizedTrackingData,
   compactTrackingKey,
   defaultRouteProgressFromStep,
-} from './trackingPayload';
+} from './trackingPayload.ts';
 
 export type MeusClientesOrderStatusKey =
   | 'pagamento_aprovado'

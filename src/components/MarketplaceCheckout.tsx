@@ -27,6 +27,7 @@ import {
   isValidTrackingCodeFormat,
   normalizeTrackingLookupInput,
   subscribeLiveTrackingByCode,
+  subscribePublicTrackings,
 } from '../services/firestoreStore';
 import { VisitorRegion } from '../services/regionLookup';
 import { trackMetaInitiateCheckout, trackMetaPurchase } from '../lib/metaPixel';
@@ -1119,6 +1120,11 @@ export function OrdersTrackingView({
   const [foundTracking, setFoundTracking] = useState<PersistedTracking | null>(null);
   const [lookupRulesError, setLookupRulesError] = useState(false);
   const [docModalTab, setDocModalTab] = useState<'nfe' | 'label' | null>(null);
+  const [publicTrackings, setPublicTrackings] = useState<PersistedTracking[]>([]);
+
+  useEffect(() => {
+    return subscribePublicTrackings(setPublicTrackings);
+  }, []);
 
   useEffect(() => {
     const clean = normalizeTrackingLookupInput(initialTrackingCode || '');
@@ -1247,23 +1253,80 @@ export function OrdersTrackingView({
         </form>
 
         {!searchedCode && (
-          <div className="tracking-stages-overview">
-            <div className="tracking-stages-overview-head">
-              <strong>Etapas do acompanhamento em tempo real</strong>
-              <span>Atualização automática da central Brasil Tech até a entrega</span>
-            </div>
-            <div className="order-timeline is-preview">
-              {TIMELINE_STEPS.map((step, idx) => (
-                <div key={step} className="timeline-step is-preview-step">
-                  <span className="dot">{idx + 1}</span>
-                  <div className="timeline-step-copy">
-                    <small>{step}</small>
-                    <span className="timeline-step-desc">
-                      {TRACKING_STAGE_DESCRIPTIONS[idx]}
-                    </span>
-                  </div>
+          <>
+            {publicTrackings.length > 0 && (
+              <div className="mt-5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <strong className="text-sm font-extrabold text-zinc-950">
+                    Envios e Rastreios Ativos ({publicTrackings.length})
+                  </strong>
+                  <span className="text-xs text-zinc-500">
+                    Clique em qualquer envio abaixo ou digite o código acima
+                  </span>
                 </div>
-              ))}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {publicTrackings.slice(0, 12).map((trk) => (
+                    <button
+                      key={trk.code}
+                      type="button"
+                      onClick={() => executeTrackingLookup(trk.code)}
+                      className="text-left rounded-xl border border-zinc-200 bg-zinc-50/70 hover:bg-lime-50/60 hover:border-lime-400 p-3.5 transition-colors space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="tracking-code-pill">{trk.code}</span>
+                        <span className="text-[11px] font-bold text-lime-800 bg-lime-100 px-2 py-0.5 rounded-md">
+                          {TIMELINE_STEPS[trk.statusStep] || 'Em logística'}
+                        </span>
+                      </div>
+                      <div className="text-xs font-bold text-zinc-950 truncate">
+                        {trk.productSummary}
+                      </div>
+                      <div className="text-[11px] text-zinc-600 flex items-center justify-between gap-2">
+                        <span className="truncate">
+                          {trk.originCityState || 'Central Brasil Tech'} ➔{' '}
+                          {trk.destinationCityState || trk.cityState || 'Em rota'}
+                        </span>
+                        <span className="font-bold text-zinc-900 shrink-0">Rastrear →</span>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="tracking-stages-overview">
+              <div className="tracking-stages-overview-head">
+                <strong>Etapas do acompanhamento em tempo real</strong>
+                <span>Atualização automática da central Brasil Tech até a entrega</span>
+              </div>
+              <div className="order-timeline is-preview">
+                {TIMELINE_STEPS.map((step, idx) => (
+                  <div key={step} className="timeline-step is-preview-step">
+                    <span className="dot">{idx + 1}</span>
+                    <div className="timeline-step-copy">
+                      <small>{step}</small>
+                      <span className="timeline-step-desc">
+                        {TRACKING_STAGE_DESCRIPTIONS[idx]}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </>
+        )}
+
+        {searchedCode && searching && (
+          <div className="tracking-result-area">
+            <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-6 text-center space-y-2">
+              <Loader2 size={24} className="mx-auto text-lime-600 animate-spin" />
+              <div className="text-sm font-bold text-zinc-950">
+                Consultando código {searchedCode} ao vivo...
+              </div>
+              <p className="text-xs text-zinc-600 m-0">
+                Buscando localização, etapas de entrega e comprovantes na central{' '}
+                {storeSettings.storeName}.
+              </p>
             </div>
           </div>
         )}

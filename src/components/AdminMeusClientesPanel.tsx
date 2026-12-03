@@ -212,6 +212,19 @@ export function AdminMeusClientesPanel({
       return;
     }
     const existing = orders.find((o) => o.id === editingOrderId);
+    const defaultStageByCategory: Record<MeusClientesOrderStatusKey, number> = {
+      pagamento_aprovado: 2,
+      em_preparacao: 4,
+      em_separacao: 5,
+      enviado: 7,
+      em_transito: 9,
+      entregue: 13,
+    };
+    const resolvedStage =
+      existing && existing.currentStage > 0 && existing.statusCategory === oStatusCategory
+        ? existing.currentStage
+        : defaultStageByCategory[oStatusCategory] || 2;
+
     setBusy(true);
     try {
       const saved = await saveClientOrderAdmin({
@@ -228,7 +241,7 @@ export function AdminMeusClientesPanel({
         publicShowcase: oPublicShowcase,
         trackingActive: oTrackingActive,
         statusCategory: oStatusCategory,
-        currentStage: existing?.currentStage || 0,
+        currentStage: resolvedStage,
         trackingCode: oTrackingCode,
         carrierName: oCarrierName,
         officialTrackingUrl: oOfficialTrackingUrl,

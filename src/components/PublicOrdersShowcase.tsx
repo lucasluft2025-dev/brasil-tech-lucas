@@ -447,6 +447,16 @@ export function PublicOrdersShowcase({
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
               />
+              {query.trim().length >= 3 && onTrackCode && (
+                <button
+                  type="button"
+                  className="admin-mini-btn approve"
+                  style={{ whiteSpace: 'nowrap' }}
+                  onClick={() => onTrackCode(query.trim())}
+                >
+                  🔎 Rastrear ao vivo
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -458,6 +468,16 @@ export function PublicOrdersShowcase({
           <p style={{ color: 'var(--muted)', fontSize: 13 }}>
             Limpe a busca ou troque o filtro de status para ver todos os pedidos.
           </p>
+          {query.trim().length >= 3 && onTrackCode && (
+            <button
+              type="button"
+              className="primary"
+              style={{ marginTop: 10 }}
+              onClick={() => onTrackCode(query.trim())}
+            >
+              🔎 Rastrear &ldquo;{query.trim().toUpperCase()}&rdquo; ao vivo →
+            </button>
+          )}
         </div>
       ) : (
         <>

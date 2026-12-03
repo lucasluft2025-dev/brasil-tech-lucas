@@ -11,13 +11,13 @@ import {
   validateAdminPasswordLogin,
 } from './src/lib/adminSession.ts';
 import {
-  ClientMediaItem,
-  ClientOrderPrivateDetails,
-  ClientOrderPublic,
-  ClientReviewRecord,
+  type ClientMediaItem,
+  type ClientOrderPrivateDetails,
+  type ClientOrderPublic,
+  type ClientReviewRecord,
   DEFAULT_MEUS_CLIENTES_SETTINGS,
-  MeusClientesSettings,
-  OrderTrackingEvent,
+  type MeusClientesSettings,
+  type OrderTrackingEvent,
   clientOrderToPersistedTracking,
   generateOpaquePublicToken,
   inferStatusCategoryFromStage,
@@ -435,6 +435,11 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: '2mb' }));
 
+  app.get('/api/health', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, status: 'up', ts: Date.now() });
+  });
+
   // SSE stream for instant live updates across storefront visitors & admin tabs
   app.get('/api/store-events', (req, res) => {
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
@@ -789,6 +794,9 @@ async function startServer() {
       return;
     }
     storeDataState.ordersByCode[code] = { ...body, code, docId: code };
+    if (storeDataState.orderOverrides[code]?.deleted) {
+      delete storeDataState.orderOverrides[code];
+    }
     persistStoreData();
     broadcastStoreEvent('orders', code);
     res.json({ ok: true });
@@ -873,6 +881,74 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  function isPlaceholderTrackingCode(rawCode: string): boolean {
+    const clean = sanitizeTrackingCode(rawCode);
+    return (
+      !clean ||
+      clean === 'AGUARDANDO-POSTAGEM' ||
+      clean === 'AGUARDANDO-ENVIO' ||
+      clean === 'AGUARDANDO'
+    );
+  }
+
+  function storeOrderToStoredTracking(orderCode: string): StoredTracking | null {
+    const rawOrder = storeDataState.ordersByCode[orderCode];
+    const override = storeDataState.orderOverrides[orderCode];
+    if (override?.deleted) return null;
+    if (!rawOrder && !override) return null;
+
+    const mergedTracking = String(override?.trackingCode ?? rawOrder?.trackingCode ?? '').trim();
+    const cleanCode = sanitizeTrackingCode(mergedTracking);
+    if (!isValidCode(cleanCode) || isPlaceholderTrackingCode(cleanCode)) {
+      return null;
+    }
+
+    const statusStep = Math.min(
+      4,
+      Math.max(0, Math.round(Number(override?.statusStep ?? rawOrder?.statusStep ?? 0)))
+    );
+    const items = Array.isArray(rawOrder?.items)
+      ? (rawOrder.items as Array<{ qty?: number; name?: string }>)
+      : [];
+    const productSummary =
+      items
+        .map((it) => `${Math.max(1, Number(it.qty || 1))}x ${String(it.name || 'Produto')}`)
+        .join(', ')
+        .slice(0, 240) || `Pedido ${orderCode}`;
+    const cityState = String(rawOrder?.cityState || 'São Paulo - SP').trim() || 'São Paulo - SP';
+    const progressByStep: Record<number, number> = { 0: 10, 1: 28, 2: 56, 3: 85, 4: 100 };
+    const stepTitles = [
+      'Pedido criado',
+      'Pedido em andamento',
+      'Pedido em logística',
+      'Saiu para entrega',
+      'Entregue',
+    ];
+    const nowLabel = new Date().toLocaleString('pt-BR').slice(0, 60);
+
+    return {
+      code: cleanCode,
+      orderCode,
+      customerLabel: String(rawOrder?.customerName || 'Cliente Brasil Tech').trim().slice(0, 80) || 'Cliente Brasil Tech',
+      maskedCpf: '',
+      productSummary,
+      cityState,
+      originCityState: 'São Paulo - SP',
+      destinationCityState: cityState,
+      currentLocation: statusStep >= 4 ? cityState : 'São Paulo - SP',
+      routeProgress: progressByStep[statusStep] ?? 10,
+      invoiceNumber: orderCode.replace(/\D/g, '').slice(-6) || '001482',
+      orderTotal: Math.max(0, Number(rawOrder?.total || 0)),
+      weightKg: 1.2,
+      shippingLabel: String(rawOrder?.shippingLabel || 'Brasil Tech Express').slice(0, 120),
+      statusStep,
+      statusNote: stepTitles[statusStep] || 'Pedido em logística',
+      active: true,
+      createdAtLabel: String(rawOrder?.createdAt || nowLabel).slice(0, 60),
+      updatedAtLabel: nowLabel,
+    };
+  }
+
   // Admin: update / delete order
   app.post('/api/admin/orders/:code', async (req, res) => {
     if (!(await isAuthorizedAdminRequest(req))) {
@@ -901,6 +977,27 @@ async function startServer() {
         paymentStatus,
       };
     }
+
+    const cleanTracking = sanitizeTrackingCode(trackingCode);
+    if (isValidCode(cleanTracking) && !isPlaceholderTrackingCode(cleanTracking)) {
+      const existingTrk = trackingStore.get(cleanTracking);
+      const fromOrder = storeOrderToStoredTracking(code);
+      if (existingTrk) {
+        trackingStore.set(cleanTracking, {
+          ...existingTrk,
+          orderCode: existingTrk.orderCode || code,
+          statusStep,
+          active: true,
+          updatedAtLabel: new Date().toLocaleString('pt-BR').slice(0, 60),
+        });
+        persistTrackingsToDisk();
+      } else if (fromOrder) {
+        trackingStore.set(cleanTracking, fromOrder);
+        persistTrackingsToDisk();
+      }
+      broadcastStoreEvent('trackings', cleanTracking);
+    }
+
     persistStoreData();
     broadcastStoreEvent('orders', code);
     res.json({ ok: true });
@@ -932,6 +1029,46 @@ async function startServer() {
     res.json({ items });
   });
 
+  // Public: list all active sanitized trackings across Trackings, Meus Clientes, and Checkout Orders (zero PII)
+  app.get('/api/trackings-public', (_req, res) => {
+    const byCode = new Map<string, ReturnType<typeof toPublicTracking>>();
+
+    Object.keys(storeDataState.ordersByCode || {}).forEach((orderCode) => {
+      const converted = storeOrderToStoredTracking(orderCode);
+      if (converted && converted.active) {
+        byCode.set(converted.code, toPublicTracking(converted));
+      }
+    });
+
+    const settings = mcState.settings || DEFAULT_MEUS_CLIENTES_SETTINGS;
+    Object.values(mcState.orders).forEach((ord) => {
+      if (!ord || (!ord.trackingActive && !ord.publicShowcase) || ord.trackingActive === false) return;
+      const publicOrder = sanitizeOrderForPublicView(
+        ord as ClientOrderPublic & Record<string, unknown>,
+        settings
+      );
+      const events = Object.values(mcState.events).filter(
+        (ev) => ev && ev.orderId === ord.id && ev.publicVisible !== false
+      );
+      const converted = clientOrderToPersistedTracking(publicOrder, events);
+      if (converted.code && converted.active) {
+        byCode.set(converted.code, converted);
+      }
+    });
+
+    trackingStore.forEach((item) => {
+      if (item && item.active) {
+        byCode.set(item.code, toPublicTracking(item));
+      }
+    });
+
+    const items = Array.from(byCode.values()).sort((a, b) =>
+      String(b.updatedAtLabel || '').localeCompare(String(a.updatedAtLabel || ''))
+    );
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ items });
+  });
+
   function findStoredTrackingByQuery(rawQuery: unknown): StoredTracking | null {
     const queryStr = String(rawQuery || '').trim();
     if (!queryStr) return null;
@@ -957,10 +1094,24 @@ async function startServer() {
         }
       }
     }
+
+    // Fallback to checkout orders that have a real trackingCode saved
+    for (const orderCode of Object.keys(storeDataState.ordersByCode || {})) {
+      const converted = storeOrderToStoredTracking(orderCode);
+      if (!converted || !converted.active) continue;
+      for (const candidateQuery of strippedQueries) {
+        if (
+          trackingCodesMatch(converted.code, candidateQuery) ||
+          trackingCodesMatch(converted.orderCode, candidateQuery)
+        ) {
+          return converted;
+        }
+      }
+    }
     return null;
   }
 
-  // Public: tracking code / order code lookup across Trackings and Meus Clientes (zero unmasked PII, active records only)
+  // Public: tracking code / order code lookup across Trackings, Checkout Orders, and Meus Clientes (zero unmasked PII, active records only)
   app.get('/api/trackings/:code', (req, res) => {
     const rawParam = String(req.params.code || '').trim();
     const cleanCode = sanitizeTrackingCode(rawParam);
@@ -979,7 +1130,11 @@ async function startServer() {
 
     const settings = mcState.settings || DEFAULT_MEUS_CLIENTES_SETTINGS;
     const mcMatch = Object.values(mcState.orders).find(
-      (ord) => ord && ord.trackingActive && matchesOrderLookup(ord, rawParam)
+      (ord) =>
+        ord &&
+        ord.trackingActive !== false &&
+        (ord.trackingActive || ord.publicShowcase) &&
+        matchesOrderLookup(ord, rawParam)
     );
     if (mcMatch) {
       const publicOrder = sanitizeOrderForPublicView(
@@ -1594,16 +1749,21 @@ async function startServer() {
     }
   );
 
-  // Public MEUS CLIENTES read-only endpoint (strictly zero PII)
+  // Public MEUS CLIENTES read-only endpoint (strictly zero PII, merges active Trackings too)
   app.get('/api/meus-clientes/public', (_req, res) => {
     const settings = mcState.settings || DEFAULT_MEUS_CLIENTES_SETTINGS;
     const publicOrders: Record<string, ClientOrderPublic> = {};
+    const coveredKeys = new Set<string>();
+
     Object.values(mcState.orders).forEach((ord) => {
       if (ord && ord.publicShowcase !== false) {
-        publicOrders[ord.id] = sanitizeOrderForPublicView(
+        const sanitized = sanitizeOrderForPublicView(
           ord as ClientOrderPublic & Record<string, unknown>,
           settings
         );
+        publicOrders[ord.id] = sanitized;
+        if (sanitized.trackingCode) coveredKeys.add(compactTrackingKey(sanitized.trackingCode));
+        if (sanitized.orderCode) coveredKeys.add(compactTrackingKey(sanitized.orderCode));
       }
     });
 
@@ -1612,6 +1772,27 @@ async function startServer() {
       if (ev && ev.publicVisible !== false) {
         publicEvents[ev.id] = ev;
       }
+    });
+
+    // Include active Admin Trackings not already represented in mcState.orders
+    trackingStore.forEach((trk) => {
+      if (!trk || !trk.active) return;
+      const cmpCode = compactTrackingKey(trk.code);
+      const cmpOrder = compactTrackingKey(trk.orderCode);
+      if ((cmpCode && coveredKeys.has(cmpCode)) || (cmpOrder && coveredKeys.has(cmpOrder))) {
+        return;
+      }
+      const converted = trackingRecordToPublicOrderAndEvents(
+        toPublicTracking(trk) as unknown as Record<string, unknown>,
+        settings
+      );
+      converted.order.publicShowcase = true;
+      publicOrders[converted.order.id] = converted.order;
+      converted.events.forEach((ev) => {
+        publicEvents[ev.id] = ev;
+      });
+      if (cmpCode) coveredKeys.add(cmpCode);
+      if (cmpOrder) coveredKeys.add(cmpOrder);
     });
 
     const publicReviews: Record<string, ClientReviewRecord> = {};
@@ -1638,7 +1819,7 @@ async function startServer() {
     });
   });
 
-  // Public lookup by trackingCode, orderCode, or publicToken across Meus Clientes & Trackings
+  // Public lookup by trackingCode, orderCode, or publicToken across Meus Clientes, Trackings & Checkout Orders
   app.get('/api/meus-clientes/lookup', (req, res) => {
     const q = String(req.query.q || '').trim();
     if (!q) {
@@ -1647,7 +1828,11 @@ async function startServer() {
     }
     const settings = mcState.settings || DEFAULT_MEUS_CLIENTES_SETTINGS;
     const matched = Object.values(mcState.orders).find(
-      (ord) => ord && (ord.trackingActive || ord.publicShowcase) && matchesOrderLookup(ord, q)
+      (ord) =>
+        ord &&
+        ord.trackingActive !== false &&
+        (ord.trackingActive || ord.publicShowcase) &&
+        matchesOrderLookup(ord, q)
     );
     if (matched) {
       const events = Object.values(mcState.events).filter(
@@ -1668,7 +1853,7 @@ async function startServer() {
     const trackingMatch = findStoredTrackingByQuery(q);
     if (trackingMatch) {
       const converted = trackingRecordToPublicOrderAndEvents(
-        trackingMatch as unknown as Record<string, unknown>,
+        toPublicTracking(trackingMatch) as unknown as Record<string, unknown>,
         settings
       );
       res.setHeader('Cache-Control', 'no-store');
@@ -1792,6 +1977,9 @@ async function startServer() {
     }
     persistMcState();
     broadcastStoreEvent('meus-clientes', body.order.id);
+    if (body.order.trackingCode) {
+      broadcastStoreEvent('trackings', body.order.trackingCode);
+    }
     res.json({ ok: true, order: body.order });
   });
 

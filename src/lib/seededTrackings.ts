@@ -1,4 +1,4 @@
-import type { NormalizedTrackingData } from './trackingPayload';
+import type { NormalizedTrackingData } from './trackingPayload.ts';
 
 export const BUILTIN_SEEDED_TRACKINGS: Record<string, NormalizedTrackingData> = {
   ABX935969AR: {
